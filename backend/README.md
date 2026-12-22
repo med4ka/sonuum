@@ -57,12 +57,12 @@ The process keeps up to four active uploads or recordings in memory. Close previ
 
 ## Optional offline speech-to-text
 
-Install FFmpeg and the [whisper.cpp CLI](https://github.com/ggml-org/whisper.cpp/releases) locally. Download a [Whisper GGML model](https://huggingface.co/ggerganov/whisper.cpp) such as `ggml-base.bin`. Use a multilingual model for Indonesian or automatic language detection. Keep model files outside the source repository.
+Install FFmpeg and the [whisper.cpp CLI](https://github.com/ggml-org/whisper.cpp/releases) locally. On Windows x64, download the [official CPU build](https://github.com/ggml-org/whisper.cpp/releases/tag/b5907), extract it, and keep the DLLs beside the executable. Download a [Whisper GGML model](https://huggingface.co/ggerganov/whisper.cpp) such as `ggml-base.bin`. Use a multilingual model for Indonesian or automatic language detection. Keep model files outside the source repository.
 
 From `backend/` in PowerShell:
 
 ```powershell
-$env:SONUUM_WHISPER_BIN = 'C:/tools/whisper/whisper-cli.exe'
+$env:SONUUM_WHISPER_BIN = 'C:/tools/whisper/Release/whisper-cli.exe'
 $env:SONUUM_WHISPER_MODEL = 'C:/tools/whisper/models/ggml-base.bin'
 # If FFmpeg is not on PATH, set SONUUM_FFMPEG_BIN to its executable.
 cargo run --locked

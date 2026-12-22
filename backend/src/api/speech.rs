@@ -40,7 +40,11 @@ impl Engine {
             Some(path) => fs::canonicalize(path).ok()?,
             None => PathBuf::from("ffmpeg"),
         };
-        Some(Self { whisper, model, ffmpeg })
+        Some(Self {
+            whisper,
+            model,
+            ffmpeg,
+        })
     }
 
     fn transcribe(&self, audio: &[u8], language: Language) -> Result<String, ApiError> {
@@ -54,7 +58,16 @@ impl Engine {
         convert
             .args(["-nostdin", "-v", "error", "-f", "wav", "-i"])
             .arg(&source)
-            .args(["-map", "0:a:0", "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le"])
+            .args([
+                "-map",
+                "0:a:0",
+                "-ar",
+                "16000",
+                "-ac",
+                "1",
+                "-c:a",
+                "pcm_s16le",
+            ])
             .arg(&mono);
         let preparation = ApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -127,11 +140,13 @@ fn run(command: &mut Command, timeout: Duration, failed: ApiError) -> Result<(),
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|_| ApiError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "speech_executable_unavailable",
-            "The configured local audio executable could not start.",
-        ))?;
+        .map_err(|_| {
+            ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "speech_executable_unavailable",
+                "The configured local audio executable could not start.",
+            )
+        })?;
     let started = Instant::now();
     loop {
         match child.try_wait() {
@@ -190,7 +205,9 @@ pub(super) struct Transcript {
 }
 
 pub(super) async fn status(State(state): State<AppState>) -> Json<SpeechStatus> {
-    Json(SpeechStatus { enabled: state.speech.is_some() })
+    Json(SpeechStatus {
+        enabled: state.speech.is_some(),
+    })
 }
 
 pub(super) async fn transcript(
@@ -200,18 +217,29 @@ pub(super) async fn transcript(
 ) -> Result<Json<Transcript>, ApiError> {
     let Path(id) = path?;
     let Json(request) = request?;
-    let media = state.media.lock().map_err(|_| ApiError::internal())?
-        .get(&id).cloned().ok_or_else(ApiError::expired)?;
-    let engine = state.speech.ok_or_else(|| ApiError::new(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "transcription_unavailable",
-        "Configure a local whisper.cpp executable and model to enable transcription.",
-    ))?;
-    let slot = Arc::clone(&state.speech_slots).try_acquire_owned().map_err(|_| ApiError::busy())?;
+    let media = state
+        .media
+        .lock()
+        .map_err(|_| ApiError::internal())?
+        .get(&id)
+        .cloned()
+        .ok_or_else(ApiError::expired)?;
+    let engine = state.speech.ok_or_else(|| {
+        ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "transcription_unavailable",
+            "Configure a local whisper.cpp executable and model to enable transcription.",
+        )
+    })?;
+    let slot = Arc::clone(&state.speech_slots)
+        .try_acquire_owned()
+        .map_err(|_| ApiError::busy())?;
     let text = tokio::task::spawn_blocking(move || {
         let _slot = slot;
         engine.transcribe(media.bytes(), request.language)
-    }).await.map_err(|_| ApiError::internal())??;
+    })
+    .await
+    .map_err(|_| ApiError::internal())??;
     Ok(Json(Transcript { text }))
 }
 

@@ -77,7 +77,7 @@ export default function Presets({ target, trimEdges, disabled, apply }: Props) {
         <>
           <div className="preset-row">
             <label>Saved preset
-              <select value={selected} disabled={disabled || pending || items.length === 0} onChange={(event) => setSelected(event.currentTarget.value)}>
+              <select aria-label="Saved preset" value={selected} disabled={disabled || pending || items.length === 0} onChange={(event) => setSelected(event.currentTarget.value)}>
                 <option value="">{items.length ? "Choose a preset" : "No saved presets"}</option>
                 {items.map((preset) => <option key={preset.id} value={preset.id}>{preset.name}</option>)}
               </select>

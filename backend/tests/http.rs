@@ -323,9 +323,15 @@ async fn transcription_reports_when_the_local_engine_is_unconfigured() {
     let status = call(&app, Method::GET, "/api/transcription", "", Body::empty()).await;
     assert_eq!(value(status).await["enabled"], false);
     let analysis = import(&app, 16).await;
-    let path = format!("/api/analyses/{}/transcript", analysis["id"].as_str().unwrap());
+    let path = format!(
+        "/api/analyses/{}/transcript",
+        analysis["id"].as_str().unwrap()
+    );
     let command = json!({"language":"id"}).to_string();
     let refused = call(&app, Method::POST, &path, "application/json", command).await;
     assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(value(refused).await["error"]["code"], "transcription_unavailable");
+    assert_eq!(
+        value(refused).await["error"]["code"],
+        "transcription_unavailable"
+    );
 }

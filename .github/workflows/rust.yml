@@ -19,11 +19,7 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
       - run: cargo +stable test --locked
       - run: cargo +stable clippy --all-targets --locked -- -D warnings
-      - run: |
-          cargo +stable fmt
-          echo SONUUM_FMT_START
-          git diff --no-color -- .
-          echo SONUUM_FMT_END
+      - run: cargo +stable fmt --check
 
   workspace:
     runs-on: ubuntu-latest
@@ -62,6 +58,8 @@ jobs:
           path: upstream-whisper
       - name: Build local speech engine
         run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
           cmake -S upstream-whisper -B whisper-build -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DWHISPER_BUILD_TESTS=OFF
           cmake --build whisper-build --target whisper-cli -j 2
           curl --fail --location --retry 2 -o "$RUNNER_TEMP/ggml-tiny.en.bin" https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.en.bin
