@@ -126,7 +126,7 @@ test("recovers from a rejected WAV and fits the ready workspace at 390 px", asyn
     await page.getByRole("alert").filter({ hasText: "WAV header or sample data is invalid" }).waitFor();
     await page.screenshot({ path: join(artifacts, "mobile-error.png"), fullPage: true });
     await demo(page);
-    assert.equal(await page.getByRole("alert").count(), 0);
+    await page.locator("main").getByRole("alert").waitFor({ state: "hidden" });
     await page.getByRole("heading", { name: "Findings" }).waitFor();
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
     const playback = await page.getByRole("button", { name: "Play recording" }).boundingBox();

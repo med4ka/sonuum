@@ -46,3 +46,21 @@ jobs:
         with:
           name: workspace-browser-evidence
           path: frontend/test-artifacts/
+      - name: Record compact browser previews
+        if: always()
+        working-directory: frontend
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const sharp = require('sharp');
+          (async () => {
+            for (const [name, width] of [['desktop-ready', 960], ['mobile-ready', 390]]) {
+              const path = 'test-artifacts/' + name + '.png';
+              if (!fs.existsSync(path)) continue;
+              const buffer = await sharp(path).resize({ width, withoutEnlargement: true }).jpeg({ quality: 60 }).toBuffer();
+              console.log('SONUUM_CAPTURE_START ' + name);
+              for (const chunk of buffer.toString('base64').match(/.{1,2500}/g)) console.log(chunk);
+              console.log('SONUUM_CAPTURE_END ' + name);
+            }
+          })().catch(error => { console.error(error); process.exitCode = 1; });
+          NODE
