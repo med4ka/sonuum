@@ -1,0 +1,95 @@
+export type FrameRange = { start: number; end: number };
+export type PeakPair = [min: number, max: number];
+
+export type Analysis = {
+  id: string;
+  channels: number;
+  sample_rate: number;
+  frame_count: number;
+  duration_seconds: number;
+  sample_peak_dbfs: number | null;
+  near_full_scale_samples: number;
+  suggested_frames: FrameRange | null;
+  waveform: PeakPair[][];
+};
+
+export const maxWavBytes = 128 * 1024 * 1024;
+
+export async function uploadWav(file: File, signal: AbortSignal): Promise<Analysis> {
+  const result = await fetch("/api/analyses", {
+    method: "POST",
+    headers: { "Content-Type": "audio/wav" },
+    body: file,
+    signal,
+  });
+  if (!result.ok) {
+    const payload: { error?: { message?: string } } = await result.json().catch(() => ({}));
+    throw new Error(payload.error?.message ?? "Sonuum could not analyze this recording.");
+  }
+  return result.json() as Promise<Analysis>;
+}
+
+export async function releaseAnalysis(id: string): Promise<void> {
+  const result = await fetch(`/api/analyses/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+    keepalive: true,
+  });
+  if (!result.ok) throw new Error("Sonuum could not release the recording.");
+}
+
+export function formatTime(seconds: number): string {
+  const wholeSeconds = Math.floor(Math.max(0, seconds));
+  const minutes = Math.floor(wholeSeconds / 60);
+  return `${minutes}:${String(wholeSeconds % 60).padStart(2, "0")}`;
+}
+
+export function createDemo(): File {
+  const sampleRate = 48_000;
+  const frames = sampleRate * 16;
+  const channels = 2;
+  const pcmBytes = frames * channels * 2;
+  const wav = new ArrayBuffer(44 + pcmBytes);
+  const view = new DataView(wav);
+  const tag = (offset: number, text: string) => {
+    for (let n = 0; n < text.length; n += 1) view.setUint8(offset + n, text.charCodeAt(n));
+  };
+
+  tag(0, "RIFF");
+  view.setUint32(4, pcmBytes + 36, true);
+  tag(8, "WAVE");
+  tag(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, channels, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * channels * 2, true);
+  view.setUint16(32, channels * 2, true);
+  view.setUint16(34, 16, true);
+  tag(36, "data");
+  view.setUint32(40, pcmBytes, true);
+
+  // Shaped tone phrases and quiet edges exercise the real analyzer without
+  // requiring a recording, network connection, or precomputed measurements.
+  const spans = [[0.8, 3.5], [4.0, 6.8], [7.2, 9.1], [9.5, 12.4], [12.8, 15.25]];
+  const tau = Math.PI * 2;
+  let phase = 0;
+  for (let frame = 0; frame < frames; frame += 1) {
+    const t = frame / sampleRate;
+    const span = spans.find(([start, end]) => t >= start && t < end);
+    if (!span) continue;
+    const [start, end] = span;
+    const position = t - start;
+    const edge = Math.min(1, position * 15, (end - t) * 14);
+    const syllables = 0.32 + 0.68 * (0.5 + 0.5 * Math.sin(tau * 2.6 * position)) ** 2;
+    const phrase = 0.74 + 0.26 * Math.sin(tau * 0.46 * t + 0.35);
+    phase += tau * (122 + 24 * Math.sin(tau * 0.7 * t)) / sampleRate;
+    const sample = oscillate(phase) * edge * syllables * phrase * 16_000;
+    view.setInt16(44 + frame * 4, Math.round(sample), true);
+    view.setInt16(46 + frame * 4, Math.round(sample * 0.77), true);
+  }
+  return new File([wav], "Sonuum demo.wav", { type: "audio/wav" });
+}
+
+function oscillate(phase: number): number {
+  return 0.73 * Math.sin(phase) + 0.19 * Math.sin(phase * 2) + 0.08 * Math.sin(phase * 3);
+}

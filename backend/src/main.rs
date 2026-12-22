@@ -13,7 +13,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let port = env::var("SONUUM_PORT").map_or(Ok(3000), |value| value.parse::<u16>())?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
     let port = listener.local_addr()?.port();
-    println!("Sonuum API at http://127.0.0.1:{port}");
-    axum::serve(listener, api::router(storage, port)).await?;
+    let workspace = env::var_os("SONUUM_FRONTEND_DIR")
+        .map_or_else(|| PathBuf::from("../frontend/out"), PathBuf::from);
+    let app = if workspace.join("index.html").is_file() {
+        api::workspace_router(storage, port, &workspace)
+    } else {
+        api::router(storage, port)
+    };
+    println!("Sonuum at http://127.0.0.1:{port}");
+    axum::serve(listener, app).await?;
     Ok(())
 }

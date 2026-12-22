@@ -14,3 +14,6 @@
 # Keep working documents local and publish README files.
 *.[mM][dD]
 ![rR][eE][aA][dD][mM][eE].[mM][dD]
+/frontend/next-env.d.ts
+/frontend/*.tsbuildinfo
+/frontend/test-artifacts/
