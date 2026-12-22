@@ -31,3 +31,26 @@ Call `render_wav(source, start_frame..end_frame, target_peak_dbfs)` to create a 
 ## SQLite storage
 
 `storage::Storage::open(path)` applies migrations before returning a connection. The caller supplies the path and creates its parent directory. The database holds preset names and preferences and successful analysis summaries. History deletion leaves presets intact.
+
+## Loopback HTTP API
+
+Run `cargo run --locked` from `backend/`. Open `http://127.0.0.1:3000` with an API client. Set `SONUUM_PORT` to change the port and `SONUUM_DATA_DIR` to change the SQLite directory. Browsers must use that exact loopback origin. The service does not enable cross-origin access.
+
+| Request | Result |
+| --- | --- |
+| `POST /api/analyses` | Upload raw WAV bytes with `Content-Type: audio/wav`. Returns an ID, measurements, a suggested frame range, and at most 1,024 min/max pairs per channel. |
+| `DELETE /api/analyses/{id}` | Releases the active recording. |
+| `POST /api/analyses/{id}/preview` | Returns adjusted WAV bytes. |
+| `POST /api/analyses/{id}/export` | Returns the same WAV bytes as an attachment. |
+| `GET /api/presets`, `POST /api/presets`, `DELETE /api/presets/{id}` | Lists, saves, or deletes export presets. |
+| `GET /api/history`, `DELETE /api/history` | Lists or clears the saved analysis summaries. |
+
+Example upload from PowerShell:
+
+```powershell
+curl.exe --fail-with-body -H "Content-Type: audio/wav" --data-binary "@recording.wav" http://127.0.0.1:3000/api/analyses
+```
+
+Send preview and export settings as JSON with `start_frame`, `end_frame`, and `target_peak_dbfs`. Preset JSON uses `name`, `target_peak_dbfs`, and `trim_edges`. Errors contain an `error` object with a machine-readable `code` and an explanatory `message`.
+
+The process keeps up to four active uploads or recordings in memory. Close previous sessions to release their audio. Restarting the service releases all audio. SQLite retains only presets and measurements.

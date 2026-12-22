@@ -2,6 +2,7 @@
 
 #![deny(missing_docs)]
 
+pub mod api;
 mod render;
 pub mod storage;
 
@@ -225,4 +226,23 @@ fn audio_chunks(mut bytes: &[u8]) -> Result<(&[u8], &[u8]), WavError> {
 
 fn peak_dbfs(magnitude: u16) -> Option<f64> {
     (magnitude != 0).then(|| 20.0 * (f64::from(magnitude) / PCM_FULL_SCALE).log10())
+}
+
+fn waveform_wav(bytes: &[u8]) -> Result<Vec<Vec<[i16; 2]>>, WavError> {
+    let reader = wav_reader(bytes)?;
+    let frames = reader.duration() as u64;
+    let width = frames.min(1024);
+    let channels = usize::from(reader.spec().channels);
+    let mut buckets = vec![vec![[i16::MAX, i16::MIN]; width as usize]; channels];
+
+    for (index, sample) in reader.into_samples::<i16>().enumerate() {
+        let sample = sample.map_err(|_| WavError::InvalidWav)?;
+        let frame = (index / channels) as u64;
+        let bucket = (frame * width / frames) as usize;
+        let peak = &mut buckets[index % channels][bucket];
+        peak[0] = peak[0].min(sample);
+        peak[1] = peak[1].max(sample);
+    }
+
+    Ok(buckets)
 }
