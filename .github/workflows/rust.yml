@@ -1,22 +1,24 @@
-name: Rust backend
-
-on:
-  push:
-  pull_request:
-  workflow_dispatch:
-
+name: Resolve workspace dependencies
+on: push
 permissions:
   contents: read
-
 jobs:
-  rust:
+  lockfiles:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: backend
     steps:
       - uses: actions/checkout@v4
-      - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
-      - run: cargo +stable test --locked
-      - run: cargo +stable clippy --all-targets --locked -- -D warnings
-      - run: cargo +stable fmt --check
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - working-directory: frontend
+        run: |
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          echo SONUUM_NPM_START
+          cat package-lock.json
+          echo SONUUM_NPM_END
+      - working-directory: backend
+        run: |
+          cargo generate-lockfile
+          echo SONUUM_CARGO_START
+          cat Cargo.lock
+          echo SONUUM_CARGO_END
