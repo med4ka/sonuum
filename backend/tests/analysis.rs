@@ -110,7 +110,10 @@ fn rejects_empty_audio() {
 #[test]
 fn checks_the_file_limit_before_reading_the_header() {
     let oversized = vec![0; MAX_WAV_BYTES + 1];
-    assert_eq!(analyze_wav(&oversized).unwrap_err(), WavError::InputTooLarge);
+    assert_eq!(
+        analyze_wav(&oversized).unwrap_err(),
+        WavError::InputTooLarge
+    );
 }
 
 #[test]

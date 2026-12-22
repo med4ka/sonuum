@@ -207,7 +207,9 @@ fn audio_chunks(mut bytes: &[u8]) -> Result<(&[u8], &[u8]), WavError> {
         let header = bytes.get(..8).ok_or(WavError::InvalidWav)?;
         let size = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as usize;
         let chunk_end = 8_usize.checked_add(size).ok_or(WavError::InvalidWav)?;
-        let next = chunk_end.checked_add(size % 2).ok_or(WavError::InvalidWav)?;
+        let next = chunk_end
+            .checked_add(size % 2)
+            .ok_or(WavError::InvalidWav)?;
         let (chunk, remaining) = bytes.split_at_checked(next).ok_or(WavError::InvalidWav)?;
         match &header[..4] {
             b"fmt " if format.is_none() && data.is_none() => format = Some(&chunk[..chunk_end]),

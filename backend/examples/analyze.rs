@@ -10,7 +10,8 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     // Limit the read even if the file grows after the metadata check.
     let mut bytes = Vec::new();
-    file.take(MAX_WAV_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+    file.take(MAX_WAV_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
     let result = analyze_wav(&bytes)?;
     println!("Duration: {:.6} s", result.duration_seconds());
     println!("Sample rate: {} Hz", result.sample_rate);
@@ -19,7 +20,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         Some(peak) => println!("Sample peak: {peak:.6} dBFS"),
         None => println!("Sample peak: digital silence"),
     }
-    println!("Near-full-scale samples: {}", result.near_full_scale_samples);
+    println!(
+        "Near-full-scale samples: {}",
+        result.near_full_scale_samples
+    );
     match result.suggested_frames {
         Some(frames) => println!("Suggested frame range: {}..{}", frames.start, frames.end),
         None => println!("Suggested frame range: full recording"),

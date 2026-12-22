@@ -123,7 +123,10 @@ impl Storage {
 
     /// Deletes a preset and reports whether it existed.
     pub fn delete_preset(&self, id: i64) -> Result<bool, StorageError> {
-        Ok(self.connection.execute("DELETE FROM presets WHERE id = ?1", [id])? != 0)
+        Ok(self
+            .connection
+            .execute("DELETE FROM presets WHERE id = ?1", [id])?
+            != 0)
     }
 
     /// Retains the summary for a successful analysis. Reusing an ID preserves
@@ -208,6 +211,9 @@ mod tests {
     fn rejects_an_unknown_schema_version() {
         let mut connection = Connection::open_in_memory().unwrap();
         connection.pragma_update(None, "user_version", 99).unwrap();
-        assert!(matches!(migrate(&mut connection), Err(StorageError::UnsupportedSchema(99))));
+        assert!(matches!(
+            migrate(&mut connection),
+            Err(StorageError::UnsupportedSchema(99))
+        ));
     }
 }

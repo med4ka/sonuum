@@ -51,7 +51,9 @@ fn replays_preserve_metrics_and_history_sorts_newest_first() {
 fn clearing_history_preserves_presets() {
     let store = Storage::open(":memory:").unwrap();
     store.create_preset("Interview", -1.0, true).unwrap();
-    store.record_analysis("session_a", 10, &silent_recording()).unwrap();
+    store
+        .record_analysis("session_a", 10, &silent_recording())
+        .unwrap();
     assert_eq!(store.clear_history().unwrap(), 1);
     assert_eq!(store.clear_history().unwrap(), 0);
     assert!(store.list_history().unwrap().is_empty());
@@ -61,6 +63,10 @@ fn clearing_history_preserves_presets() {
 #[test]
 fn rejects_source_paths_as_analysis_ids() {
     let store = Storage::open(":memory:").unwrap();
-    assert!(store.record_analysis("intake/recording.wav", 10, &silent_recording()).is_err());
+    assert!(
+        store
+            .record_analysis("intake/recording.wav", 10, &silent_recording())
+            .is_err()
+    );
     assert!(store.list_history().unwrap().is_empty());
 }
