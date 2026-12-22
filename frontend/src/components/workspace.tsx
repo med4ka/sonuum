@@ -1,8 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { createDemo, formatTime, maxWavBytes, releaseAnalysis, uploadWav, type Analysis } from "../lib/audio";
-import Waveform from "./waveform";
+import { createDemo, maxWavBytes, releaseAnalysis, uploadWav, type Analysis } from "../lib/audio";
+import Editor from "./editor";
 
 type Recording = { analysis: Analysis; name: string; url: string };
 
@@ -11,10 +11,7 @@ export default function Workspace() {
   const [pending, setPending] = useState<"open" | "close" | null>(null);
   const [notice, setNotice] = useState("");
   const [dragging, setDragging] = useState(false);
-  const [position, setPosition] = useState(0);
-  const [playing, setPlaying] = useState(false);
   const input = useRef<HTMLInputElement>(null);
-  const audio = useRef<HTMLAudioElement>(null);
   const active = useRef<Recording | null>(null);
   const request = useRef<AbortController | null>(null);
   const inFlight = useRef(false);
@@ -57,8 +54,6 @@ export default function Workspace() {
       const previous = active.current;
       active.current = current;
       setRecording(current);
-      setPosition(0);
-      setPlaying(false);
       if (previous) {
         URL.revokeObjectURL(previous.url);
         void releaseAnalysis(previous.analysis.id).catch(() => {
@@ -87,8 +82,6 @@ export default function Workspace() {
       URL.revokeObjectURL(current.url);
       active.current = null;
       setRecording(null);
-      setPosition(0);
-      setPlaying(false);
     } catch {
       setNotice("Sonuum could not close the recording. Try again.");
     } finally {
@@ -96,34 +89,6 @@ export default function Workspace() {
       setPending(null);
     }
   }
-
-  function seek(next: number) {
-    const player = audio.current;
-    if (!player || !recording) return;
-    const end = recording.analysis.duration_seconds;
-    player.currentTime = Math.max(0, Math.min(end, next));
-    setPosition(player.currentTime);
-  }
-
-  async function togglePlayback() {
-    const player = audio.current;
-    if (!player) return;
-    if (!player.paused) {
-      player.pause();
-      return;
-    }
-    try {
-      await player.play();
-    } catch {
-      setNotice("Sonuum could not play this recording.");
-    }
-  }
-
-  const analysis = recording?.analysis;
-  const keep = analysis?.suggested_frames;
-  const quietWarning = analysis && keep
-    ? `Suggested keep range: ${(keep.start / analysis.sample_rate).toFixed(2)} to ${(keep.end / analysis.sample_rate).toFixed(2)} s.`
-    : null;
 
   return (
     <main className="workspace">
@@ -157,7 +122,7 @@ export default function Workspace() {
         {pending === "open" ? "Analyzing recording..." : pending === "close" ? "Closing recording..." : ""}
       </p>
 
-      {!recording || !analysis ? (
+      {!recording ? (
         <section
           className="dropzone"
           data-dragging={dragging || undefined}
@@ -202,64 +167,7 @@ export default function Workspace() {
           </div>
         </section>
       ) : (
-        <div className="recording-grid">
-          <section className="panel editor" aria-labelledby="recording-title">
-            <div className="recording-header">
-              <div>
-                <h2 id="recording-title">{recording.name}</h2>
-                <p>PCM WAV &middot; {analysis.channels === 2 ? "Stereo" : "Mono"} &middot; {analysis.sample_rate / 1000} kHz</p>
-              </div>
-              <button className="text-button close-button" type="button" disabled={pending !== null} onClick={() => void closeRecording()}>
-                Close recording
-              </button>
-            </div>
-
-            <Waveform analysis={analysis} position={position} seek={seek} />
-            <audio
-              key={analysis.id}
-              ref={audio}
-              src={recording.url}
-              preload="metadata"
-              onPlay={() => setPlaying(true)}
-              onPause={() => setPlaying(false)}
-              onEnded={() => setPlaying(false)}
-              onTimeUpdate={(event) => setPosition(event.currentTarget.currentTime)}
-              onError={() => setNotice("Playback is unavailable for this recording.")}
-            />
-            <div className="transport">
-              <button
-                type="button"
-                className="play-button"
-                aria-label={playing ? "Pause recording" : "Play recording"}
-                onClick={() => void togglePlayback()}
-              >
-                <span className={playing ? "pause-glyph" : "play-glyph"} aria-hidden="true" />
-              </button>
-              <span className="elapsed">{formatTime(position)} / {formatTime(analysis.duration_seconds)}</span>
-              <input
-                type="range"
-                min="0"
-                max={analysis.duration_seconds}
-                step="0.01"
-                value={Math.min(position, analysis.duration_seconds)}
-                aria-label="Playback position"
-                aria-valuetext={`${formatTime(position)} of ${formatTime(analysis.duration_seconds)}`}
-                onChange={(event) => seek(event.currentTarget.valueAsNumber)}
-              />
-            </div>
-          </section>
-
-          <aside className="panel findings" aria-labelledby="findings-title">
-            <h2 id="findings-title">Findings</h2>
-            <dl>
-              <div><dt>Sample peak</dt><dd>{analysis.sample_peak_dbfs === null ? "Silence" : `${analysis.sample_peak_dbfs.toFixed(2)} dBFS`}</dd></div>
-              <div><dt>Duration</dt><dd>{analysis.duration_seconds.toFixed(3)} s</dd></div>
-              <div><dt>Near full scale</dt><dd>{analysis.near_full_scale_samples.toLocaleString("en-US")}{analysis.near_full_scale_samples ? " samples" : ""}</dd></div>
-            </dl>
-            {analysis.near_full_scale_samples > 0 && <p className="finding-note"><strong>Possible clipping</strong></p>}
-            {quietWarning && <div className="finding-note"><strong>Quiet edges detected</strong><p>{quietWarning}</p></div>}
-          </aside>
-        </div>
+        <Editor key={recording.analysis.id} recording={recording} locked={pending !== null} close={() => void closeRecording()} />
       )}
 
       <footer className="privacy-note">Your audio stays on this device.</footer>

@@ -141,3 +141,74 @@ test("recovers from a rejected WAV and fits the ready workspace at 390 px", asyn
     await page.close();
   }
 });
+
+test("compares a trimmed preview, downloads identical WAV bytes, and saves a preset", async () => {
+  const page = await browser.newPage({ viewport: { width: 1536, height: 1024 } });
+  try {
+    await page.goto(origin);
+    await demo(page);
+    await page.getByLabel("Trim start (s)", { exact: true }).fill("1");
+    await page.getByLabel("Trim end (s)", { exact: true }).fill("7");
+    await page.getByLabel("Target peak (dBFS)", { exact: true }).fill("-3");
+    const position = page.getByRole("slider", { name: "Playback position" });
+    await position.fill("4");
+    const response = page.waitForResponse((value) => value.url().endsWith("/preview"));
+    await page.getByRole("button", { name: "Prepare preview" }).click();
+    const rendered = await response;
+    assert.equal(rendered.status(), 200);
+    await page.getByRole("button", { name: "Preview", exact: true, pressed: true }).waitFor();
+    assert.equal(await position.inputValue(), "4");
+    assert.equal(await position.getAttribute("min"), "1");
+    assert.equal(await position.getAttribute("max"), "7");
+    await page.getByRole("button", { name: "Original", exact: true }).click();
+    assert.equal(await position.inputValue(), "4");
+    assert.equal(await position.getAttribute("min"), "0");
+    await page.screenshot({ path: join(artifacts, "desktop-adjustments.png"), fullPage: true });
+
+    const download = page.waitForEvent("download");
+    await page.getByRole("button", { name: "Export WAV" }).click();
+    const file = await download;
+    assert.equal(file.suggestedFilename(), "sonuum-edit.wav");
+    const { readFile } = await import("node:fs/promises");
+    assert.deepEqual(await readFile(await file.path()), await rendered.body());
+
+    await page.getByText("Presets", { exact: true }).click();
+    await page.getByLabel("Preset name").fill("Interview check");
+    await page.getByRole("button", { name: "Save preset" }).click();
+    await page.getByRole("status").filter({ hasText: "Saved Interview check." }).waitFor();
+    await page.getByLabel("Target peak (dBFS)", { exact: true }).fill("-2");
+    await page.getByLabel("Saved preset", { exact: true }).selectOption({ label: "Interview check" });
+    await page.getByRole("button", { name: "Apply preset" }).click();
+    assert.equal(await page.getByLabel("Target peak (dBFS)", { exact: true }).inputValue(), "-3");
+    assert.equal(await page.getByLabel("Trim start (s)", { exact: true }).inputValue(), "0");
+  } finally {
+    await page.close();
+  }
+});
+
+test("shows offline transcription setup and displays returned text when enabled", async () => {
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  try {
+    await page.goto(origin);
+    await demo(page);
+    await page.getByText("Transcript", { exact: true }).click();
+    await page.getByText(/Set SONUUM_WHISPER_BIN/).waitFor();
+    await page.route("**/api/transcription", (route) => route.fulfill({ json: { enabled: true } }));
+    await page.route("**/api/analyses/*/transcript", (route) => {
+      assert.deepEqual(route.request().postDataJSON(), { language: "id" });
+      return route.fulfill({ json: { text: "Contoh transkrip lokal." } });
+    });
+    await page.getByRole("button", { name: "Close recording" }).click();
+    await demo(page);
+    await page.getByText("Transcript", { exact: true }).click();
+    await page.getByLabel("Spoken language").selectOption("id");
+    await page.getByRole("button", { name: "Transcribe", exact: true }).click();
+    const transcript = page.getByLabel("Transcribed text");
+    await transcript.waitFor();
+    assert.equal(await transcript.inputValue(), "Contoh transkrip lokal.");
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
+    await page.screenshot({ path: join(artifacts, "mobile-transcript.png"), fullPage: true });
+  } finally {
+    await page.close();
+  }
+});

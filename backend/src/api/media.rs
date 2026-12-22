@@ -24,6 +24,12 @@ pub(super) struct Session {
     _slot: OwnedSemaphorePermit,
 }
 
+impl Session {
+    pub(super) fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
 struct RenderBody {
     bytes: Vec<u8>,
     _slot: OwnedSemaphorePermit,
