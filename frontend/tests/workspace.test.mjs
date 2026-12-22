@@ -96,6 +96,10 @@ test("inspects a real demo WAV, draws both waveform channels, and seeks by keybo
     await page.getByRole("heading", { name: "Sonuum demo.wav" }).waitFor();
     await page.getByText(`${analysis.sample_peak_dbfs.toFixed(2)} dBFS`, { exact: true }).waitFor();
     await page.getByText("Quiet edges detected", { exact: true }).waitFor();
+    await page.getByText("PCM WAV \u00b7 Stereo \u00b7 48 kHz", { exact: true }).waitFor();
+    const before = (analysis.suggested_frames.start / analysis.sample_rate).toFixed(2);
+    const after = (analysis.suggested_frames.end / analysis.sample_rate).toFixed(2);
+    await page.getByText('Suggested keep range: ' + before + ' to ' + after + ' s.', { exact: true }).waitFor();
 
     const seek = page.getByRole("slider", { name: "Playback position" });
     await seek.press("End");

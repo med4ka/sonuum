@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import "./workspace.css";
 
 export const metadata: Metadata = {
-  title: "Sonuum ? WAV inspection",
+  title: "Sonuum | WAV inspection",
   description: "Inspect the levels and quiet edges of a WAV recording on your device.",
 };
 

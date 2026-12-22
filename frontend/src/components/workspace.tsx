@@ -122,7 +122,7 @@ export default function Workspace() {
   const analysis = recording?.analysis;
   const keep = analysis?.suggested_frames;
   const quietWarning = analysis && keep
-    ? `Suggested keep range: ${(keep.start / analysis.sample_rate).toFixed(2)}?${(keep.end / analysis.sample_rate).toFixed(2)} s.`
+    ? `Suggested keep range: ${(keep.start / analysis.sample_rate).toFixed(2)} to ${(keep.end / analysis.sample_rate).toFixed(2)} s.`
     : null;
 
   return (
@@ -154,7 +154,7 @@ export default function Workspace() {
 
       {notice && <p className="error-notice" role="alert">{notice}</p>}
       <p className="status-line" role="status">
-        {pending === "open" ? "Analyzing recording?" : pending === "close" ? "Closing recording?" : ""}
+        {pending === "open" ? "Analyzing recording..." : pending === "close" ? "Closing recording..." : ""}
       </p>
 
       {!recording || !analysis ? (
@@ -190,7 +190,7 @@ export default function Workspace() {
           </div>
           <div className="dropzone-content">
             <h2 id="dropzone-title">Drop a WAV here</h2>
-            <p>16-bit PCM ? Mono or stereo ? Up to 128 MiB or 10 minutes</p>
+            <p>16-bit PCM &middot; Mono or stereo &middot; Up to 128 MiB or 10 minutes</p>
             <div className="open-actions">
               <button className="primary-button" type="button" disabled={pending !== null} onClick={() => input.current?.click()}>
                 Open WAV
@@ -207,7 +207,7 @@ export default function Workspace() {
             <div className="recording-header">
               <div>
                 <h2 id="recording-title">{recording.name}</h2>
-                <p>PCM WAV ? {analysis.channels === 2 ? "Stereo" : "Mono"} ? {analysis.sample_rate / 1000} kHz</p>
+                <p>PCM WAV &middot; {analysis.channels === 2 ? "Stereo" : "Mono"} &middot; {analysis.sample_rate / 1000} kHz</p>
               </div>
               <button className="text-button close-button" type="button" disabled={pending !== null} onClick={() => void closeRecording()}>
                 Close recording
