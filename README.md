@@ -1,6 +1,6 @@
 # Sonuum
 
-Sonuum is a local workspace for checking spoken recordings before sharing them. The Rust backend validates WAV files, measures sample peaks and quiet edges, and renders a separate WAV from a chosen frame range. The Next.js workspace displays the waveform, lets you listen and seek, and shows the findings.
+Sonuum is a local workspace for checking spoken recordings before sharing them. The Rust backend validates WAV files, measures sample peaks and quiet edges, and renders a separate WAV from a chosen frame range. The Next.js workspace displays the waveform and findings, lets you trim and compare original and adjusted audio, and exports a separate WAV. Optional local transcription uses whisper.cpp.
 
 ## Rust backend
 

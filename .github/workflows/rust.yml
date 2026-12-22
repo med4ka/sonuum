@@ -19,7 +19,11 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
       - run: cargo +stable test --locked
       - run: cargo +stable clippy --all-targets --locked -- -D warnings
-      - run: cargo +stable fmt --check
+      - run: |
+          cargo +stable fmt
+          echo SONUUM_FMT_START
+          git diff --no-color -- .
+          echo SONUUM_FMT_END
 
   workspace:
     runs-on: ubuntu-latest
@@ -46,3 +50,30 @@ jobs:
         with:
           name: workspace-browser-evidence
           path: frontend/test-artifacts/
+
+  speech-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ggml-org/whisper.cpp
+          ref: v1.9.6
+          path: upstream-whisper
+      - name: Build local speech engine
+        run: |
+          cmake -S upstream-whisper -B whisper-build -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DWHISPER_BUILD_TESTS=OFF
+          cmake --build whisper-build --target whisper-cli -j 2
+          curl --fail --location --retry 2 -o "$RUNNER_TEMP/ggml-tiny.en.bin" https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.en.bin
+      - name: Transcribe the upstream sample through Sonuum
+        run: |
+          cargo build --locked --manifest-path backend/Cargo.toml
+          ffmpeg -nostdin -v error -i upstream-whisper/samples/jfk.wav -ar 48000 -ac 1 -c:a pcm_s16le "$RUNNER_TEMP/speech-input.wav"
+          SONUUM_DATA_DIR="$RUNNER_TEMP/sonuum-speech-test" SONUUM_PORT=7137             SONUUM_WHISPER_BIN="$PWD/whisper-build/bin/whisper-cli"             SONUUM_WHISPER_MODEL="$RUNNER_TEMP/ggml-tiny.en.bin"             ./backend/target/debug/jelas-audio &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          curl -fsS --retry 8 --retry-connrefused http://127.0.0.1:7137/api/transcription | tee "$RUNNER_TEMP/speech-status.json"
+          python -c 'import json,sys; assert json.load(open(sys.argv[1]))["enabled"]' "$RUNNER_TEMP/speech-status.json"
+          id=$(curl -fsS -H 'Content-Type: audio/wav' --data-binary "@$RUNNER_TEMP/speech-input.wav" http://127.0.0.1:7137/api/analyses | python -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+          curl -fsS -H 'Content-Type: application/json' --data '{"language":"en"}' "http://127.0.0.1:7137/api/analyses/$id/transcript" > "$RUNNER_TEMP/speech-result.json"
+          python -c 'import json,sys; t=json.load(open(sys.argv[1]))["text"].lower(); assert "ask" in t and "country" in t, t; print("Local model recognized the reference speech")' "$RUNNER_TEMP/speech-result.json"

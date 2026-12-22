@@ -3,6 +3,7 @@
 mod catalog;
 mod error;
 mod media;
+mod speech;
 
 use self::error::ApiError;
 use crate::{MAX_WAV_BYTES, storage::Storage};
@@ -28,6 +29,8 @@ struct AppState {
     media: Arc<Mutex<HashMap<String, Arc<media::Session>>>>,
     session_slots: Arc<Semaphore>,
     render_slots: Arc<Semaphore>,
+    speech_slots: Arc<Semaphore>,
+    speech: Option<Arc<speech::Engine>>,
 }
 
 /// Builds the API for a listener bound to `127.0.0.1` on the supplied port.
@@ -58,6 +61,8 @@ fn attach_api(app: Router, storage: Storage, port: u16) -> Router {
         media: Arc::new(Mutex::new(HashMap::new())),
         session_slots: Arc::new(Semaphore::new(4)),
         render_slots: Arc::new(Semaphore::new(2)),
+        speech_slots: Arc::new(Semaphore::new(1)),
+        speech: speech::Engine::from_env().map(Arc::new),
     };
     let host = format!("127.0.0.1:{port}");
     let origin = format!("http://{host}");
@@ -70,6 +75,8 @@ fn attach_api(app: Router, storage: Storage, port: u16) -> Router {
         .route("/analyses/{id}", delete(media::release))
         .route("/analyses/{id}/preview", post(media::preview))
         .route("/analyses/{id}/export", post(media::export))
+        .route("/analyses/{id}/transcript", post(speech::transcript))
+        .route("/transcription", get(speech::status))
         .route(
             "/presets",
             get(catalog::list_presets).post(catalog::create_preset),

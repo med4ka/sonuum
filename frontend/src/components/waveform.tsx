@@ -1,16 +1,19 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import { formatTime, type Analysis } from "../lib/audio";
+import { formatTime, type Analysis, type FrameRange } from "../lib/audio";
 
 type Props = {
   analysis: Analysis;
   position: number;
+  range: FrameRange | null;
   seek: (seconds: number) => void;
 };
 
-export default function Waveform({ analysis, position, seek }: Props) {
+export default function Waveform({ analysis, position, range, seek }: Props) {
   const canvas = useRef<HTMLCanvasElement>(null);
+  const startFrame = range?.start;
+  const endFrame = range?.end;
 
   useEffect(() => {
     const element = canvas.current;
@@ -28,10 +31,9 @@ export default function Waveform({ analysis, position, seek }: Props) {
       const palette = getComputedStyle(element);
       const color = (name: string) => palette.getPropertyValue(name).trim();
 
-      const range = analysis.suggested_frames;
-      if (range) {
-        const start = width * range.start / analysis.frame_count;
-        const end = width * range.end / analysis.frame_count;
+      if (startFrame !== undefined && endFrame !== undefined) {
+        const start = width * startFrame / analysis.frame_count;
+        const end = width * endFrame / analysis.frame_count;
         context.fillStyle = color("--quiet");
         context.fillRect(0, 0, start, height);
         context.fillRect(end, 0, width - end, height);
@@ -81,7 +83,7 @@ export default function Waveform({ analysis, position, seek }: Props) {
     observer.observe(element);
     draw();
     return () => observer.disconnect();
-  }, [analysis]);
+  }, [analysis, startFrame, endFrame]);
 
   return (
     <div className="timeline">

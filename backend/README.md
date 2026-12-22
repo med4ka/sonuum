@@ -54,3 +54,18 @@ curl.exe --fail-with-body -H "Content-Type: audio/wav" --data-binary "@recording
 Send preview and export settings as JSON with `start_frame`, `end_frame`, and `target_peak_dbfs`. Preset JSON uses `name`, `target_peak_dbfs`, and `trim_edges`. Errors contain an `error` object with a machine-readable `code` and an explanatory `message`.
 
 The process keeps up to four active uploads or recordings in memory. Close previous sessions to release their audio. Restarting the service releases all audio. SQLite retains only presets and measurements.
+
+## Optional offline speech-to-text
+
+Install FFmpeg and the [whisper.cpp CLI](https://github.com/ggml-org/whisper.cpp/releases) locally. Download a [Whisper GGML model](https://huggingface.co/ggerganov/whisper.cpp) such as `ggml-base.bin`. Use a multilingual model for Indonesian or automatic language detection. Keep model files outside the source repository.
+
+From `backend/` in PowerShell:
+
+```powershell
+$env:SONUUM_WHISPER_BIN = 'C:/tools/whisper/whisper-cli.exe'
+$env:SONUUM_WHISPER_MODEL = 'C:/tools/whisper/models/ggml-base.bin'
+# If FFmpeg is not on PATH, set SONUUM_FFMPEG_BIN to its executable.
+cargo run --locked
+```
+
+Open a spoken WAV, expand **Transcript**, choose a language, and select **Transcribe**. The original recording is transcribed. The synthetic demo contains no speech. Sonuum uses no cloud service and writes no transcript to SQLite. One transcription may run at a time. The service kills a stalled converter or model process and removes scratch files when the attempt ends.

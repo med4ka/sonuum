@@ -316,3 +316,16 @@ async fn accepts_a_wav_over_a_live_loopback_socket() {
     assert!(reply.starts_with("HTTP/1.1 201 Created\r\n"), "{reply}");
     assert!(reply.contains("\"frame_count\":8"));
 }
+
+#[tokio::test]
+async fn transcription_reports_when_the_local_engine_is_unconfigured() {
+    let app = app();
+    let status = call(&app, Method::GET, "/api/transcription", "", Body::empty()).await;
+    assert_eq!(value(status).await["enabled"], false);
+    let analysis = import(&app, 16).await;
+    let path = format!("/api/analyses/{}/transcript", analysis["id"].as_str().unwrap());
+    let command = json!({"language":"id"}).to_string();
+    let refused = call(&app, Method::POST, &path, "application/json", command).await;
+    assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(value(refused).await["error"]["code"], "transcription_unavailable");
+}
