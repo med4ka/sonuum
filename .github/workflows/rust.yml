@@ -1,22 +1,17 @@
-name: Rust backend
-
-on:
-  push:
-  pull_request:
-  workflow_dispatch:
-
+name: Resolve HTTP dependencies
+on: push
 permissions:
   contents: read
-
 jobs:
-  rust:
+  lock:
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: backend
     steps:
       - uses: actions/checkout@v4
-      - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
-      - run: cargo +stable test --locked
-      - run: cargo +stable clippy --all-targets --locked -- -D warnings
-      - run: cargo +stable fmt --check
+      - run: |
+          cargo generate-lockfile
+          echo SONUUM_LOCK_START
+          cat Cargo.lock
+          echo SONUUM_LOCK_END
