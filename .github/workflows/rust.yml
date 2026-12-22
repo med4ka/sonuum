@@ -1,17 +1,20 @@
-name: Resolve HTTP dependencies
+name: Verify loopback HTTP service
 on: push
 permissions:
   contents: read
 jobs:
-  lock:
+  verify:
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: backend
     steps:
       - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
       - run: |
-          cargo generate-lockfile
-          echo SONUUM_LOCK_START
-          cat Cargo.lock
-          echo SONUUM_LOCK_END
+          cargo +stable fmt
+          echo SONUUM_FMT_START
+          git diff --no-color -- .
+          echo SONUUM_FMT_END
+      - run: cargo +stable test --locked
+      - run: cargo +stable clippy --all-targets --locked -- -D warnings

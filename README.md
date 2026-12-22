@@ -11,4 +11,4 @@ cargo test --locked --manifest-path backend/Cargo.toml
 cargo run --locked --manifest-path backend/Cargo.toml --example analyze -- "recording.wav"
 ```
 
-SQLite stores export presets and measurement summaries locally. Recordings and source filenames are never written to the database. See [backend/README.md](backend/README.md) for the audio and storage APIs. The browser workspace and HTTP server are planned.
+SQLite stores export presets and measurement summaries locally. Recordings and source filenames are never written to the database. See [backend/README.md](backend/README.md) for the audio and storage APIs. The local API handles WAV upload, preview, export, presets, and history. The browser workspace is planned.
