@@ -3,18 +3,36 @@ use crate::{RenderedWav, analyze_wav, render_wav, waveform_wav};
 use axum::{
     Json,
     body::Bytes,
-    extract::{FromRequest, Path, Request, State, rejection::{JsonRejection, PathRejection}},
+    extract::{
+        FromRequest, Path, Request, State,
+        rejection::{JsonRejection, PathRejection},
+    },
     http::{HeaderName, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Serialize};
-use std::{ops::Range, sync::Arc, time::{SystemTime, UNIX_EPOCH}};
+use std::{
+    ops::Range,
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
 use tokio::sync::OwnedSemaphorePermit;
 use uuid::Uuid;
 
 pub(super) struct Session {
     bytes: Bytes,
     _slot: OwnedSemaphorePermit,
+}
+
+struct RenderBody {
+    bytes: Vec<u8>,
+    _slot: OwnedSemaphorePermit,
+}
+
+impl AsRef<[u8]> for RenderBody {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes
+    }
 }
 
 #[derive(Serialize)]
@@ -42,16 +60,22 @@ pub(super) async fn import(
     State(state): State<AppState>,
     request: Request,
 ) -> Result<(StatusCode, Json<AnalysisResponse>), ApiError> {
-    let mime = request.headers().get(header::CONTENT_TYPE)
+    let mime = request
+        .headers()
+        .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.split(';').next());
     if !mime.is_some_and(|value| value.trim().eq_ignore_ascii_case("audio/wav")) {
         return Err(ApiError::new(
-            StatusCode::UNSUPPORTED_MEDIA_TYPE, "wav_required", "Send one WAV as audio/wav",
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "wav_required",
+            "Send one WAV as audio/wav",
         ));
     }
     // Reserve a slot before buffering so stalled uploads count toward the limit.
-    let slot = Arc::clone(&state.session_slots).try_acquire_owned().map_err(|_| ApiError::busy())?;
+    let slot = Arc::clone(&state.session_slots)
+        .try_acquire_owned()
+        .map_err(|_| ApiError::busy())?;
     let bytes = Bytes::from_request(request, &state).await?;
     let id = Uuid::new_v4().to_string();
     let history_id = id.clone();
@@ -59,13 +83,19 @@ pub(super) async fn import(
         let analysis = analyze_wav(&bytes)?;
         let waveform = waveform_wav(&bytes)?;
         Ok::<_, ApiError>((Arc::new(Session { bytes, _slot: slot }), analysis, waveform))
-    }).await.map_err(|_| ApiError::internal())??;
-    let analysis = state.database(move |database| {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| ApiError::internal())?;
-        let created_at_ms = i64::try_from(now.as_millis()).map_err(|_| ApiError::internal())?;
-        database.record_analysis(&history_id, created_at_ms, &analysis)?;
-        Ok(analysis)
-    }).await?;
+    })
+    .await
+    .map_err(|_| ApiError::internal())??;
+    let analysis = state
+        .database(move |database| {
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(|_| ApiError::internal())?;
+            let created_at_ms = i64::try_from(now.as_millis()).map_err(|_| ApiError::internal())?;
+            database.record_analysis(&history_id, created_at_ms, &analysis)?;
+            Ok(analysis)
+        })
+        .await?;
     let response = AnalysisResponse {
         id: id.clone(),
         channels: analysis.channels,
@@ -77,7 +107,11 @@ pub(super) async fn import(
         suggested_frames: analysis.suggested_frames,
         waveform,
     };
-    state.media.lock().map_err(|_| ApiError::internal())?.insert(id, session);
+    state
+        .media
+        .lock()
+        .map_err(|_| ApiError::internal())?
+        .insert(id, session);
     Ok((StatusCode::CREATED, Json(response)))
 }
 
@@ -86,7 +120,11 @@ pub(super) async fn release(
     path: Result<Path<String>, PathRejection>,
 ) -> Result<StatusCode, ApiError> {
     let Path(id) = path?;
-    state.media.lock().map_err(|_| ApiError::internal())?.remove(&id);
+    state
+        .media
+        .lock()
+        .map_err(|_| ApiError::internal())?
+        .remove(&id);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -114,30 +152,65 @@ async fn respond(
 ) -> Result<Response, ApiError> {
     let Path(id) = path?;
     let Json(request) = request?;
-    let media = state.media.lock().map_err(|_| ApiError::internal())?.get(&id)
-        .cloned().ok_or_else(ApiError::expired)?;
-    let render_slot = Arc::clone(&state.render_slots).try_acquire_owned().map_err(|_| ApiError::busy())?;
-    let rendered = tokio::task::spawn_blocking(move || {
-        let _slot = render_slot;
-        render_wav(&media.bytes, request.start_frame..request.end_frame, request.target_peak_dbfs)
-    }).await.map_err(|_| ApiError::internal())??;
-    wav_response(rendered, attachment)
+    let media = state
+        .media
+        .lock()
+        .map_err(|_| ApiError::internal())?
+        .get(&id)
+        .cloned()
+        .ok_or_else(ApiError::expired)?;
+    let render_slot = Arc::clone(&state.render_slots)
+        .try_acquire_owned()
+        .map_err(|_| ApiError::busy())?;
+    let (rendered, render_slot) = tokio::task::spawn_blocking(move || {
+        let rendered = render_wav(
+            &media.bytes,
+            request.start_frame..request.end_frame,
+            request.target_peak_dbfs,
+        )?;
+        Ok::<_, ApiError>((rendered, render_slot))
+    })
+    .await
+    .map_err(|_| ApiError::internal())??;
+    wav_response(rendered, render_slot, attachment)
 }
 
-fn wav_response(rendered: RenderedWav, attachment: bool) -> Result<Response, ApiError> {
-    let mut response = rendered.bytes.into_response();
+fn wav_response(
+    rendered: RenderedWav,
+    slot: OwnedSemaphorePermit,
+    attachment: bool,
+) -> Result<Response, ApiError> {
+    // Keep capacity reserved until the client finishes or drops the response.
+    let mut response = Bytes::from_owner(RenderBody {
+        bytes: rendered.bytes,
+        _slot: slot,
+    })
+    .into_response();
     let headers = response.headers_mut();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("audio/wav"));
     if attachment {
-        headers.insert(header::CONTENT_DISPOSITION, HeaderValue::from_static("attachment; filename=\"sonuum-edit.wav\""));
+        headers.insert(
+            header::CONTENT_DISPOSITION,
+            HeaderValue::from_static("attachment; filename=\"sonuum-edit.wav\""),
+        );
     }
-    headers.insert(HeaderName::from_static("x-sonuum-gain-db"), number_header(rendered.applied_gain_db)?);
+    headers.insert(
+        HeaderName::from_static("x-sonuum-gain-db"),
+        number_header(rendered.applied_gain_db)?,
+    );
     headers.insert(
         HeaderName::from_static("x-sonuum-gain-limited"),
-        HeaderValue::from_static(if rendered.gain_limited { "true" } else { "false" }),
+        HeaderValue::from_static(if rendered.gain_limited {
+            "true"
+        } else {
+            "false"
+        }),
     );
     if let Some(peak) = rendered.sample_peak_dbfs {
-        headers.insert(HeaderName::from_static("x-sonuum-peak-dbfs"), number_header(peak)?);
+        headers.insert(
+            HeaderName::from_static("x-sonuum-peak-dbfs"),
+            number_header(peak)?,
+        );
     }
     Ok(response)
 }

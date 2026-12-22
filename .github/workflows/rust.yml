@@ -1,9 +1,15 @@
-name: Verify loopback HTTP service
-on: push
+name: Rust backend
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
 permissions:
   contents: read
+
 jobs:
-  verify:
+  rust:
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -11,10 +17,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
-      - run: |
-          cargo +stable fmt
-          echo SONUUM_FMT_START
-          git diff --no-color -- .
-          echo SONUUM_FMT_END
       - run: cargo +stable test --locked
       - run: cargo +stable clippy --all-targets --locked -- -D warnings
+      - run: cargo +stable fmt --check

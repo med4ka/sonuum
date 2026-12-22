@@ -14,7 +14,10 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{delete, get, post},
 };
-use std::{collections::HashMap, sync::{Arc, Mutex}};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
 use tokio::sync::Semaphore;
 
 #[derive(Clone)]
@@ -47,14 +50,27 @@ pub fn router(storage: Storage, port: u16) -> Router {
         .route("/api/analyses/{id}", delete(media::release))
         .route("/api/analyses/{id}/preview", post(media::preview))
         .route("/api/analyses/{id}/export", post(media::export))
-        .route("/api/presets", get(catalog::list_presets).post(catalog::create_preset))
+        .route(
+            "/api/presets",
+            get(catalog::list_presets).post(catalog::create_preset),
+        )
         .route("/api/presets/{id}", delete(catalog::delete_preset))
-        .route("/api/history", get(catalog::list_history).delete(catalog::clear_history))
+        .route(
+            "/api/history",
+            get(catalog::list_history).delete(catalog::clear_history),
+        )
         .method_not_allowed_fallback(|| async {
-            ApiError::new(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed", "Method not allowed")
+            ApiError::new(
+                StatusCode::METHOD_NOT_ALLOWED,
+                "method_not_allowed",
+                "Method not allowed",
+            )
         })
         .fallback(|| async { ApiError::not_found() })
-        .layer(middleware::from_fn_with_state((host, origin), verify_origin))
+        .layer(middleware::from_fn_with_state(
+            (host, origin),
+            verify_origin,
+        ))
         .with_state(state)
 }
 
@@ -68,10 +84,16 @@ async fn verify_origin(
     let mut response = if valid_host && valid_origin {
         next.run(request).await
     } else {
-        ApiError::new(StatusCode::FORBIDDEN, "origin_denied", "Use the local Sonuum origin")
-            .into_response()
+        ApiError::new(
+            StatusCode::FORBIDDEN,
+            "origin_denied",
+            "Use the local Sonuum origin",
+        )
+        .into_response()
     };
-    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response.headers_mut().insert(
         HeaderName::from_static("x-content-type-options"),
         HeaderValue::from_static("nosniff"),
