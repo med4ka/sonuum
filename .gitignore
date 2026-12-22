@@ -1,0 +1,16 @@
+/backend/target/
+/backend/data/
+/frontend/node_modules/
+/frontend/.next/
+/frontend/out/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.wav
+.env
+.env.*
+!.env.example
+
+# Keep working documents local and publish README files.
+*.[mM][dD]
+![rR][eE][aA][dD][mM][eE].[mM][dD]
