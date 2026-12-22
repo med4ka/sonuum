@@ -16,9 +16,11 @@ use axum::{
 };
 use std::{
     collections::HashMap,
+    path::Path,
     sync::{Arc, Mutex},
 };
 use tokio::sync::Semaphore;
+use tower_http::services::{ServeDir, ServeFile};
 
 #[derive(Clone)]
 struct AppState {
@@ -33,6 +35,24 @@ struct AppState {
 /// Pass the actual port of the listener. Requests must use its loopback Host.
 /// Browser requests with an Origin must use the exact same origin.
 pub fn router(storage: Storage, port: u16) -> Router {
+    attach_api(
+        Router::new().fallback(|| async { ApiError::not_found() }),
+        storage,
+        port,
+    )
+}
+
+/// Serves a Next.js static export alongside the loopback API.
+///
+/// Missing API routes retain the JSON error response. Static paths use the
+/// exported 404 page when present.
+pub fn workspace_router(storage: Storage, port: u16, directory: &Path) -> Router {
+    let files =
+        ServeDir::new(directory).not_found_service(ServeFile::new(directory.join("404.html")));
+    attach_api(Router::new().fallback_service(files), storage, port)
+}
+
+fn attach_api(app: Router, storage: Storage, port: u16) -> Router {
     let state = AppState {
         storage: Arc::new(Mutex::new(storage)),
         media: Arc::new(Mutex::new(HashMap::new())),
@@ -42,21 +62,21 @@ pub fn router(storage: Storage, port: u16) -> Router {
     let host = format!("127.0.0.1:{port}");
     let origin = format!("http://{host}");
 
-    Router::new()
+    let api_routes = Router::new()
         .route(
-            "/api/analyses",
+            "/analyses",
             post(media::import).layer(DefaultBodyLimit::max(MAX_WAV_BYTES)),
         )
-        .route("/api/analyses/{id}", delete(media::release))
-        .route("/api/analyses/{id}/preview", post(media::preview))
-        .route("/api/analyses/{id}/export", post(media::export))
+        .route("/analyses/{id}", delete(media::release))
+        .route("/analyses/{id}/preview", post(media::preview))
+        .route("/analyses/{id}/export", post(media::export))
         .route(
-            "/api/presets",
+            "/presets",
             get(catalog::list_presets).post(catalog::create_preset),
         )
-        .route("/api/presets/{id}", delete(catalog::delete_preset))
+        .route("/presets/{id}", delete(catalog::delete_preset))
         .route(
-            "/api/history",
+            "/history",
             get(catalog::list_history).delete(catalog::clear_history),
         )
         .method_not_allowed_fallback(|| async {
@@ -67,11 +87,13 @@ pub fn router(storage: Storage, port: u16) -> Router {
             )
         })
         .fallback(|| async { ApiError::not_found() })
+        .with_state(state);
+
+    app.nest("/api", api_routes)
         .layer(middleware::from_fn_with_state(
             (host, origin),
             verify_origin,
         ))
-        .with_state(state)
 }
 
 async fn verify_origin(

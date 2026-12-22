@@ -1,24 +1,48 @@
-name: Resolve workspace dependencies
-on: push
+name: Rust backend
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
 permissions:
   contents: read
+
 jobs:
-  lockfiles:
+  rust:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+      - run: cargo +stable test --locked
+      - run: cargo +stable clippy --all-targets --locked -- -D warnings
+      - run: cargo +stable fmt --check
+
+  workspace:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: cargo build --locked --manifest-path backend/Cargo.toml
       - working-directory: frontend
-        run: |
-          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
-          echo SONUUM_NPM_START
-          cat package-lock.json
-          echo SONUUM_NPM_END
-      - working-directory: backend
-        run: |
-          cargo generate-lockfile
-          echo SONUUM_CARGO_START
-          cat Cargo.lock
-          echo SONUUM_CARGO_END
+        run: npm ci
+      - working-directory: frontend
+        run: npm run build
+      - working-directory: frontend
+        run: npm run typecheck
+      - working-directory: frontend
+        run: npx playwright install --with-deps chromium
+      - working-directory: frontend
+        run: npm test
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: workspace-browser-evidence
+          path: frontend/test-artifacts/
