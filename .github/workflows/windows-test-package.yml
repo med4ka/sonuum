@@ -1,0 +1,95 @@
+name: Package Sonuum for Windows testing
+on:
+  push:
+    branches: [codex/windows-test-package]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Build Windows backend
+        run: cargo build --locked --release --manifest-path backend/Cargo.toml
+      - name: Build frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build
+      - name: Assemble portable workspace
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Path dist,dist/speech | Out-Null
+          Copy-Item backend/target/release/jelas-audio.exe dist/sonuum.exe
+          Copy-Item frontend/out dist/ui -Recurse
+          Copy-Item .github/windows-test/Start-Sonuum.cmd 'dist/Start Sonuum.cmd'
+          Copy-Item .github/windows-test/README.md dist/README.md
+
+          $archive = Join-Path $env:RUNNER_TEMP 'whisper-bin-x64.zip'
+          curl.exe --fail --location --retry 3 --output $archive https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne 'ecca07b277d943e9b9f4712856a144b857271a6b333104e511e1988e80db582b') { throw 'Whisper binary archive did not match its published digest.' }
+          $extract = Join-Path $env:RUNNER_TEMP 'sonuum-whisper'
+          Expand-Archive -LiteralPath $archive -DestinationPath $extract
+          $runner = Get-ChildItem -LiteralPath $extract -Filter whisper-cli.exe -File -Recurse | Select-Object -First 1
+          if (-not $runner) { throw 'The Windows archive did not contain whisper-cli.exe.' }
+          Copy-Item -LiteralPath $runner.FullName dist/speech/
+          Get-ChildItem -LiteralPath $runner.DirectoryName -Filter '*.dll' -File | ForEach-Object { Copy-Item -LiteralPath $_.FullName dist/speech/ }
+          curl.exe --fail --location --retry 3 --output dist/speech/ggml-base.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/0b364b566045a405be7225ee1e415a073e04da77/ggml-base.bin
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((Get-FileHash -LiteralPath 'dist/speech/ggml-base.bin' -Algorithm SHA256).Hash -ne '60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe') { throw 'Whisper model did not match its published digest.' }
+          curl.exe --fail --location --retry 2 --output dist/speech/WHISPER-CPP-LICENSE.txt https://raw.githubusercontent.com/ggml-org/whisper.cpp/v1.9.6/LICENSE
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          curl.exe --fail --location --retry 2 --output dist/speech/WHISPER-MODEL-LICENSE.txt https://raw.githubusercontent.com/openai/whisper/main/LICENSE
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify the Windows build with a real WAV
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $app = (Resolve-Path 'dist').Path
+          $env:SONUUM_DATA_DIR = Join-Path $env:RUNNER_TEMP 'sonuum-windows-smoke'
+          $env:SONUUM_FRONTEND_DIR = Join-Path $app 'ui'
+          $env:SONUUM_WHISPER_BIN = Join-Path $app 'speech/whisper-cli.exe'
+          $env:SONUUM_WHISPER_MODEL = Join-Path $app 'speech/ggml-base.bin'
+          $env:SONUUM_PORT = '7319'
+          $base = 'http://127.0.0.1:7319'
+          $proc = Start-Process -FilePath (Join-Path $app 'sonuum.exe') -WorkingDirectory $app -WindowStyle Hidden -PassThru
+          try {
+            $healthy = $false
+            for ($i = 0; $i -lt 30; $i++) {
+              try { $response = Invoke-WebRequest -Uri $base -TimeoutSec 4; $healthy = $true; break }
+              catch { Start-Sleep -Milliseconds 400 }
+            }
+            if (-not $healthy -or $response.Content -notmatch 'Inspect a recording') { throw 'The packaged workspace did not start.' }
+            $speech = Invoke-RestMethod "$base/api/transcription"
+            if (-not $speech.enabled) { throw 'The packaged Whisper engine and model were not detected.' }
+            $source = Join-Path $env:RUNNER_TEMP 'sonuum-smoke.wav'
+            python -c 'import math, struct, sys, wave; f=wave.open(sys.argv[1],"wb"); f.setparams((1,2,48000,48000,"NONE","not compressed")); f.writeframes(b"".join(struct.pack("<h",int(9000*math.sin(i*0.05))) for i in range(48000))); f.close()' $source
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $recording = Invoke-RestMethod "$base/api/analyses" -Method Post -ContentType 'audio/wav' -InFile $source
+            if ($recording.frame_count -ne 48000) { throw 'Unexpected WAV frame count.' }
+            $settings = @{ start_frame = 2000; end_frame = 32000; target_peak_dbfs = -3 } | ConvertTo-Json -Compress
+            $preview = Join-Path $env:RUNNER_TEMP 'sonuum-preview.wav'
+            $export = Join-Path $env:RUNNER_TEMP 'sonuum-export.wav'
+            Invoke-WebRequest "$base/api/analyses/$($recording.id)/preview" -Method Post -ContentType 'application/json' -Body $settings -OutFile $preview
+            Invoke-WebRequest "$base/api/analyses/$($recording.id)/export" -Method Post -ContentType 'application/json' -Body $settings -OutFile $export
+            if ((Get-FileHash $preview).Hash -ne (Get-FileHash $export).Hash) { throw 'Preview and export differ.' }
+            & $env:SONUUM_WHISPER_BIN --help 2>&1 | Out-Null
+            Write-Host 'Windows package passed static serving, WAV analysis, and preview/export equality.'
+          } finally {
+            if (-not $proc.HasExited) { Stop-Process -InputObject $proc }
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Sonuum-Windows-x64
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
