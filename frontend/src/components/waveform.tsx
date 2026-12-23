@@ -1,19 +1,35 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import TrimHandle from "./trim-handle";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { formatTime, type Analysis, type FrameRange } from "../lib/audio";
 
 type Props = {
   analysis: Analysis;
   position: number;
   range: FrameRange | null;
+  select: (range: FrameRange) => void;
+  disabled: boolean;
   seek: (seconds: number) => void;
 };
 
-export default function Waveform({ analysis, position, range, seek }: Props) {
+export default function Waveform({ analysis, position, range, seek, select, disabled }: Props) {
   const canvas = useRef<HTMLCanvasElement>(null);
-  const startFrame = range?.start;
-  const endFrame = range?.end;
+  const viewport = useRef<HTMLDivElement>(null);
+  const [zoom, setZoom] = useState(1);
+  const [hover, setHover] = useState<number | null>(null);
+  const previousZoom = useRef(1);
+  const fraction = position / analysis.duration_seconds;
+
+  useLayoutEffect(() => {
+    const view = viewport.current;
+    if (!view || !view.clientWidth) return;
+    const x = fraction * view.scrollWidth;
+    if (previousZoom.current !== zoom || x < view.scrollLeft || x > view.scrollLeft + view.clientWidth) {
+      view.scrollLeft = x - view.clientWidth / 2;
+    }
+    previousZoom.current = zoom;
+  }, [fraction, zoom]);
 
   useEffect(() => {
     const element = canvas.current;
@@ -31,19 +47,11 @@ export default function Waveform({ analysis, position, range, seek }: Props) {
       const palette = getComputedStyle(element);
       const color = (name: string) => palette.getPropertyValue(name).trim();
 
-      if (startFrame !== undefined && endFrame !== undefined) {
-        const start = width * startFrame / analysis.frame_count;
-        const end = width * endFrame / analysis.frame_count;
-        context.fillStyle = color("--quiet");
-        context.fillRect(0, 0, start, height);
-        context.fillRect(end, 0, width - end, height);
-      }
-
       context.strokeStyle = color("--grid");
       context.lineWidth = 1;
       context.beginPath();
-      for (let tick = 1; tick < 8; tick += 1) {
-        const x = Math.round(tick * width / 8) + 0.5;
+      for (let tick = 1; tick < 8 * zoom; tick += 1) {
+        const x = Math.round(tick * width / (8 * zoom)) + 0.5;
         context.moveTo(x, 0);
         context.lineTo(x, height);
       }
@@ -82,29 +90,69 @@ export default function Waveform({ analysis, position, range, seek }: Props) {
     const observer = new ResizeObserver(draw);
     observer.observe(element);
     draw();
-    return () => observer.disconnect();
-  }, [analysis, startFrame, endFrame]);
+    const theme = new MutationObserver(draw);
+    theme.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    return () => {
+      observer.disconnect();
+      theme.disconnect();
+    };
+  }, [analysis, zoom]);
+
+  const ticks = 4 * zoom;
+  const { duration_seconds: duration, sample_rate: rate, frame_count: frames } = analysis;
+  function pointerFraction(element: HTMLCanvasElement, x: number) {
+    const bounds = element.getBoundingClientRect();
+    return Math.min(1, Math.max(0, (x - bounds.left) / bounds.width));
+  }
 
   return (
-    <div className="timeline">
-      <div className="lane-labels" aria-hidden="true">
-        {analysis.channels === 2 ? <><span>L</span><span>R</span></> : <span>M</span>}
-      </div>
-      <div className="timeline-content">
-        <div className="plot" onPointerUp={(event) => {
-          if (event.button !== 0) return;
-          const bounds = event.currentTarget.getBoundingClientRect();
-          seek((event.clientX - bounds.left) / bounds.width * analysis.duration_seconds);
-        }}>
-          <canvas ref={canvas} aria-hidden="true" />
-          <span className="playhead" style={{ left: `${Math.min(100, position / analysis.duration_seconds * 100)}%` }} aria-hidden="true" />
-        </div>
-        <div className="axis" aria-hidden="true">
-          {[0, 1, 2, 3, 4].map((tick) => (
-            <span key={tick}>{formatTime(tick * analysis.duration_seconds / 4)}</span>
-          ))}
+    <>
+      <div className="wave-tools">
+        <span>Drag the handles to trim</span>
+        <div className="zoom-tools" role="group" aria-label="Waveform zoom">
+          <button type="button" aria-label="Zoom out" disabled={zoom === 1} onClick={() => setZoom(zoom / 2)}>&minus;</button>
+          <span>{zoom}&times;</span>
+          <button type="button" aria-label="Zoom in" disabled={zoom === 4} onClick={() => setZoom(zoom * 2)}>+</button>
         </div>
       </div>
-    </div>
+      <div className="timeline">
+        <div className="lane-labels" aria-hidden="true">
+          {analysis.channels === 2 ? <><span>L</span><span>R</span></> : <span>M</span>}
+        </div>
+        <div ref={viewport} className="timeline-content" onScroll={() => setHover(null)}>
+          <div style={{ width: `${100 * zoom}%` }}>
+            <div className="plot">
+              <canvas ref={canvas} aria-hidden="true"
+                onClick={(event) => seek(pointerFraction(event.currentTarget, event.clientX) * duration)}
+                onPointerMove={(event) => {
+                  if (event.pointerType === "mouse") setHover(pointerFraction(event.currentTarget, event.clientX));
+                }}
+                onPointerLeave={() => setHover(null)}
+              />
+              {range && (
+                <>
+                  <div className="trim-mask" style={{ width: `${range.start / frames * 100}%` }} />
+                  <div className="trim-mask" style={{ right: 0, width: `${(1 - range.end / frames) * 100}%` }} />
+                  {(["start", "end"] as const).map((edge) => (
+                    <TrimHandle key={edge} edge={edge} range={range} frames={frames} rate={rate} disabled={disabled} select={select} />
+                  ))}
+                </>
+              )}
+              <span className="playhead" style={{ left: `${fraction * 100}%` }} aria-hidden="true" />
+              {hover !== null && <span className="time-tip" aria-hidden="true"
+                style={{ left: `clamp(0px, ${hover * 100}% - 38px, 100% - 76px)` }}>
+                {(hover * duration).toFixed(3)} s
+              </span>}
+            </div>
+            <div className="axis" aria-hidden="true">
+              {Array.from({ length: ticks + 1 }, (_, i) => {
+                const seconds = i * duration / ticks;
+                return <span key={i}>{duration < ticks ? seconds.toFixed(duration < 1 ? 3 : 2) : formatTime(seconds)}</span>;
+              })}
+            </div>
+          </div>
+        </div>
+      </div>
+    </>
   );
 }

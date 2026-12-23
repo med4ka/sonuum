@@ -75,6 +75,7 @@ test("inspects a real demo WAV, draws both waveform channels, and seeks by keybo
     page.on("pageerror", (error) => issues.push(error.message));
     await page.goto(origin);
     await page.getByRole("heading", { name: "Drop a WAV here" }).waitFor();
+    assert.equal(await page.getByText("Runs locally", { exact: true }).count(), 0);
     await page.screenshot({ path: join(artifacts, "desktop-empty.png") });
     let continueUpload;
     const gate = new Promise((resolve) => { continueUpload = resolve; });
@@ -112,6 +113,7 @@ test("inspects a real demo WAV, draws both waveform channels, and seeks by keybo
     await page.screenshot({ path: join(artifacts, "desktop-ready.png") });
     await page.getByRole("button", { name: "Close recording" }).click();
     await page.getByRole("heading", { name: "Drop a WAV here" }).waitFor();
+    await page.locator("button:focus").filter({ hasText: "Open WAV" }).waitFor();
     assert.deepEqual(issues, []);
   } finally {
     await page.close();
@@ -137,6 +139,20 @@ test("recovers from a rejected WAV and fits the ready workspace at 390 px", asyn
     const findings = await page.getByRole("heading", { name: "Findings" }).boundingBox();
     assert.ok(findings.y > playback.y);
     await page.screenshot({ path: join(artifacts, "mobile-ready.png"), fullPage: true });
+    const handle = page.getByRole("slider", { name: "Start handle" });
+    await handle.scrollIntoViewIfNeeded();
+    const grip = await handle.boundingBox();
+    const plot = await page.locator("canvas").boundingBox();
+    const client = await page.context().newCDPSession(page);
+    const point = { x: grip.x + grip.width / 2, y: grip.y + grip.height / 2 };
+    await client.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
+    await client.send("Input.dispatchTouchEvent", {
+      type: "touchMove", touchPoints: [{ ...point, x: point.x + plot.width / 4 }],
+    });
+    await client.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await client.detach();
+    const trimmed = Number(await page.getByLabel("Trim start (s)", { exact: true }).inputValue());
+    assert.ok(Math.abs(trimmed - 4) < .1);
   } finally {
     await page.close();
   }
@@ -147,21 +163,47 @@ test("compares a trimmed preview, downloads identical WAV bytes, and saves a pre
   try {
     await page.goto(origin);
     await demo(page);
-    await page.getByLabel("Trim start (s)", { exact: true }).fill("1");
+    const trimStart = page.getByLabel("Trim start (s)", { exact: true });
+    await trimStart.fill("20");
+    await page.getByRole("button", { name: "Reset trim" }).click();
+    assert.equal(await trimStart.inputValue(), "0");
+    assert.equal(await trimStart.evaluate((input) => input === document.activeElement), true);
+    await trimStart.fill("1");
     await page.getByLabel("Trim end (s)", { exact: true }).fill("7");
     await page.getByLabel("Target peak (dBFS)", { exact: true }).fill("-3");
+    const summary = page.getByLabel("Export summary");
+    await summary.getByText("6.000 s", { exact: true }).waitFor();
+    await summary.getByText("10.000 s", { exact: true }).waitFor();
     const position = page.getByRole("slider", { name: "Playback position" });
+    await page.getByRole("slider", { name: "Playback volume" }).fill("35");
     await position.fill("4");
+    let continuePreview;
+    const previewGate = new Promise((resolve) => { continuePreview = resolve; });
+    await page.route("**/api/analyses/*/preview", async (route) => {
+      await previewGate;
+      await route.continue();
+    });
+    const requested = page.waitForRequest((value) => value.url().endsWith("/preview"));
     const response = page.waitForResponse((value) => value.url().endsWith("/preview"));
     await page.getByRole("button", { name: "Prepare preview" }).click();
+    await requested;
+    try {
+      assert.ok(await page.getByRole("slider", { name: "Start handle" }).isDisabled());
+      await position.fill("5");
+    } finally {
+      continuePreview();
+    }
     const rendered = await response;
     assert.equal(rendered.status(), 200);
     await page.getByRole("button", { name: "Preview", exact: true, pressed: true }).waitFor();
-    assert.equal(await position.inputValue(), "4");
+    assert.equal(await position.inputValue(), "5");
     assert.equal(await position.getAttribute("min"), "1");
     assert.equal(await position.getAttribute("max"), "7");
+    assert.equal(await page.locator("audio").evaluate((el) => el.volume), .35);
+    assert.equal(await position.getAttribute("aria-valuetext"), "0:04 of 0:06");
+    await page.getByText("0:04 / 0:06", { exact: true }).waitFor();
     await page.getByRole("button", { name: "Original", exact: true }).click();
-    assert.equal(await position.inputValue(), "4");
+    assert.equal(await position.inputValue(), "5");
     assert.equal(await position.getAttribute("min"), "0");
     await page.screenshot({ path: join(artifacts, "desktop-adjustments.png"), fullPage: true });
 
@@ -189,13 +231,18 @@ test("compares a trimmed preview, downloads identical WAV bytes, and saves a pre
 test("shows offline transcription setup and displays returned text when enabled", async () => {
   const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
   try {
+    await page.addInitScript(() => Object.defineProperty(navigator, "clipboard", { value: undefined }));
     await page.goto(origin);
     await demo(page);
     await page.getByText("Transcript", { exact: true }).click();
     await page.getByText(/Set SONUUM_WHISPER_BIN/).waitFor();
     await page.route("**/api/transcription", (route) => route.fulfill({ json: { enabled: true } }));
+    let transcriptionRequests = 0;
     await page.route("**/api/analyses/*/transcript", (route) => {
       assert.deepEqual(route.request().postDataJSON(), { language: "id" });
+      if (transcriptionRequests++ > 0) {
+        return route.fulfill({ status: 503, json: { error: { message: "Engine unavailable." } } });
+      }
       return route.fulfill({ json: { text: "Contoh transkrip lokal." } });
     });
     await page.getByRole("button", { name: "Close recording" }).click();
@@ -206,9 +253,265 @@ test("shows offline transcription setup and displays returned text when enabled"
     const transcript = page.getByLabel("Transcribed text");
     await transcript.waitFor();
     assert.equal(await transcript.inputValue(), "Contoh transkrip lokal.");
-    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
     await page.screenshot({ path: join(artifacts, "mobile-transcript.png"), fullPage: true });
+    await page.getByRole("button", { name: "Copy transcript" }).click();
+    await page.getByRole("status").filter({ hasText: "Select and copy the text" }).waitFor();
+    await page.getByRole("button", { name: "Transcribe", exact: true }).click();
+    await page.getByRole("alert").filter({ hasText: "Engine unavailable." }).waitFor();
+    assert.equal(await transcript.inputValue(), "Contoh transkrip lokal.");
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
   } finally {
     await page.close();
+  }
+});
+
+test("clears saved analysis measurements without closing the current recording", async () => {
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  try {
+    await page.goto(origin);
+    await demo(page);
+    await page.getByRole("button", { name: "History", exact: true }).click();
+    const history = page.getByRole("table", { name: "Saved analysis measurements" });
+    await history.getByText("16.000 s", { exact: true }).first().waitFor();
+    assert.doesNotMatch(await history.innerText(), /Sonuum demo\.wav/);
+    const clear = page.getByRole("button", { name: "Clear history" });
+    page.once("dialog", (dialog) => dialog.dismiss());
+    await clear.click();
+    await history.waitFor();
+    page.once("dialog", (dialog) => dialog.accept());
+    await clear.click();
+    await page.getByText("No saved analyses.", { exact: true }).waitFor();
+    assert.deepEqual(await (await fetch(new URL("/api/history", origin))).json(), []);
+    await page.getByRole("button", { name: "Studio" }).click();
+    assert.ok(await page.getByRole("heading", { name: "Sonuum demo.wav" }).isVisible());
+  } finally {
+    await page.close();
+  }
+});
+
+test("keeps the theme and pauses the studio while browsing history", async () => {
+  const page = await browser.newPage({ colorScheme: "light", reducedMotion: "reduce", viewport: { width: 320, height: 740 } });
+  try {
+    await page.goto(origin);
+    await page.getByRole("button", { name: "Switch to dark mode" }).click();
+    await page.reload();
+    await page.getByRole("button", { name: "Switch to light mode" }).waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
+    await demo(page);
+    const start = page.getByLabel("Trim start (s)", { exact: true });
+    await start.fill("2");
+    await page.getByRole("button", { name: "Play recording" }).click();
+    await page.getByRole("button", { name: "Pause recording" }).waitFor();
+    await page.getByRole("button", { name: "History", exact: true }).click();
+    await page.getByRole("heading", { name: "Analysis history" }).waitFor();
+    assert.ok(await page.locator("audio").evaluate((audio) => audio.paused));
+    await page.getByRole("button", { name: "Studio" }).click();
+    assert.equal(await start.inputValue(), "2");
+    assert.equal(await page.locator("canvas").evaluate((canvas) => getComputedStyle(canvas).animationName), "none");
+  } finally {
+    await page.close();
+  }
+});
+
+async function checkAudioTools(page) {
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const slider = (name) => page.getByRole("slider", { name, exact: true });
+  const start = page.getByLabel("Trim start (s)", { exact: true });
+  const end = page.getByLabel("Trim end (s)", { exact: true });
+  const position = slider("Playback position");
+  const volume = slider("Playback volume");
+  const player = page.locator("audio");
+  const plot = page.locator("canvas");
+  const first = slider("Start handle");
+  const last = slider("End handle");
+  assert.equal(await first.count(), 1, "The waveform should have a draggable start handle");
+  const width = (await plot.boundingBox()).width;
+  async function drag(handle, pixels) {
+    await handle.scrollIntoViewIfNeeded();
+    const box = await handle.boundingBox();
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + pixels, y, { steps: 6 });
+    await page.mouse.up();
+  }
+  await drag(first, width / 4);
+  assert.ok(Math.abs(Number(await start.inputValue()) - 4) < .1);
+  await drag(last, -width / 4);
+  assert.ok(Math.abs(Number(await end.inputValue()) - 12) < .1);
+  assert.equal(await position.inputValue(), "0");
+  await first.press("End");
+  assert.equal(Math.round((Number(await end.inputValue()) - Number(await start.inputValue())) * 48000), 1);
+  await first.press("Home");
+  await last.press("End");
+  assert.equal(await start.inputValue(), "0");
+  assert.equal(await end.inputValue(), "16");
+  await button("Zoom in").click();
+  await page.waitForFunction((width) => document.querySelector("canvas").clientWidth >= width * 1.99, width);
+  await plot.click({ position: { x: width / 2, y: 90 } });
+  assert.ok(Math.abs(Number(await position.inputValue()) - 4) < .1);
+  await drag(first, width / 4);
+  assert.ok(Math.abs(Number(await start.inputValue()) - 2) < .1);
+  await button("Zoom in").click();
+  assert.ok(await button("Zoom in").isDisabled());
+  await first.press("End");
+  const viewport = page.locator(".timeline-content");
+  await page.waitForFunction(() => {
+    const view = document.querySelector(".timeline-content");
+    return view.scrollLeft + view.clientWidth >= view.scrollWidth - 1;
+  }, undefined, { timeout: 1000 });
+  const tip = await page.locator(".trim-edge.start span").boundingBox();
+  const bounds = await viewport.boundingBox();
+  assert.ok(tip.x + tip.width <= bounds.x + bounds.width + 1);
+  await first.press("Shift+ArrowLeft");
+  assert.equal(Number(await first.getAttribute("aria-valuenow")), 16 * 48000 - 2);
+  await button("Zoom out").click();
+  await button("Zoom out").click();
+  await button("Reset trim").click();
+  await volume.fill("35");
+  assert.equal(await player.evaluate((el) => el.volume), .35);
+  await start.press("m");
+  assert.equal(await player.evaluate((el) => el.muted), false);
+  await page.getByRole("heading", { name: "Sonuum demo.wav" }).click();
+  await page.keyboard.press("m");
+  assert.equal(await player.evaluate((el) => el.muted), true);
+  await page.keyboard.press("m");
+  assert.equal(await player.evaluate((el) => el.volume), .35);
+  await page.keyboard.press("ArrowRight");
+  assert.ok(Math.abs(Number(await position.inputValue()) - 9) < .1);
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("Space");
+  await button("Pause recording").waitFor();
+  await page.keyboard.press("Space");
+  await button("Play recording").waitFor();
+  await button("History").click();
+  await page.getByRole("heading", { name: "Analysis history" }).click();
+  await page.keyboard.press("Space");
+  assert.ok(await player.evaluate((el) => el.paused));
+  await button("Studio").click();
+}
+
+test("edits waveform bounds at different zoom levels and isolates listening controls", async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 960 } });
+  try {
+    await page.goto(origin);
+    await demo(page);
+    await checkAudioTools(page);
+  } finally {
+    await page.close();
+  }
+});
+
+async function checkPanelAccess(page) {
+  const requests = [];
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (request.method() === "GET" && ["/api/presets", "/api/transcription"].includes(path)) requests.push(path);
+  });
+  await page.getByRole("button", { name: "Try demo" }).press("Enter");
+  const title = page.getByRole("heading", { name: "Sonuum demo.wav" });
+  await title.waitFor();
+  assert.equal(await title.evaluate((heading) => heading === document.activeElement), true, "Focus the opened recording");
+  assert.deepEqual(requests, [], "Opening a WAV should not query closed panels");
+  const presets = page.getByText("Presets", { exact: true });
+  await presets.click();
+  const name = "X".repeat(80);
+  await page.getByLabel("Preset name").fill(name);
+  await page.getByRole("button", { name: "Save preset" }).click();
+  await page.getByText("Saved " + name + ".", { exact: true }).waitFor();
+  await page.getByLabel("Saved preset", { exact: true }).selectOption({ label: name });
+  await presets.click();
+  await presets.click();
+  assert.equal(await page.getByLabel("Saved preset", { exact: true }).evaluate((el) => el.selectedOptions[0].label), name);
+  const transcript = page.getByText("Transcript", { exact: true });
+  await transcript.click();
+  await page.getByText(/Set SONUUM_WHISPER_BIN/).waitFor();
+  await transcript.click();
+  await transcript.click();
+  assert.deepEqual(requests, ["/api/presets", "/api/transcription"]);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
+}
+
+test("keeps keyboard focus, loads panels once and wraps long preset names", async () => {
+  const page = await browser.newPage({ viewport: { width: 320, height: 740 }, reducedMotion: "reduce" });
+  try {
+    await page.route("**/api/transcription", (route) => route.fulfill({ json: { enabled: false } }));
+    await page.goto(origin);
+    await checkPanelAccess(page);
+  } finally {
+    await page.close();
+  }
+});
+
+async function checkExportRecovery(page) {
+  const trim = page.getByLabel("Trim start (s)", { exact: true });
+  await trim.fill("1");
+  await page.getByLabel("Trim end (s)", { exact: true }).fill("7");
+  await page.getByLabel("Target peak (dBFS)", { exact: true }).fill("-3");
+  const exportButton = page.getByRole("button", { name: "Export WAV" });
+  await page.route("**/api/analyses/*/export", (route) => route.fulfill({
+    status: 503,
+    json: { error: { message: "Rendering unavailable. Try again." } },
+  }), { times: 1 });
+  await exportButton.evaluate((button) => button.scrollIntoView({ block: "center" }));
+  await exportButton.click();
+  const error = page.getByRole("alert").filter({ hasText: "Rendering unavailable" });
+  await error.waitFor();
+  const bounds = await error.boundingBox();
+  assert.ok(bounds.y >= 0 && bounds.y + bounds.height <= page.viewportSize().height, "Export errors must be in view");
+  assert.equal(await trim.inputValue(), "1");
+  assert.ok(await exportButton.isEnabled());
+  const download = page.waitForEvent("download");
+  await exportButton.click();
+  assert.equal((await download).suggestedFilename(), "sonuum-edit.wav");
+  await error.waitFor({ state: "hidden" });
+}
+
+test("shows failed exports on mobile and preserves the adjustment for retry", async () => {
+  const page = await browser.newPage({ viewport: { width: 320, height: 640 } });
+  try {
+    await page.goto(origin);
+    await demo(page);
+    await checkExportRecovery(page);
+  } finally {
+    await page.close();
+  }
+});
+
+async function checkAccessibility(page) {
+  await page.addScriptTag({ path: fileURLToPath(import.meta.resolve("axe-core/axe.min.js")) });
+  async function audit(state) {
+    const violations = await page.evaluate(async () => {
+      const result = await window.axe.run(document, {
+        runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"] },
+      });
+      return result.violations.map(({ id, nodes }) => ({ id, targets: nodes.map((node) => node.target) }));
+    });
+    assert.deepEqual(violations, [], state);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), page.viewportSize().width);
+  }
+
+  await audit("Empty studio");
+  await demo(page);
+  await audit("Loaded recording");
+  await page.getByRole("button", { name: "Switch to dark mode" }).click();
+  await page.getByRole("button", { name: "Zoom in" }).click();
+  await page.getByRole("button", { name: "Zoom in" }).click();
+  await audit("Dark studio at maximum zoom");
+  await page.getByRole("button", { name: "History", exact: true }).click();
+  await page.getByRole("table", { name: "Saved analysis measurements" }).waitFor();
+  await audit("Analysis history");
+}
+
+test("checks accessible controls and page width on desktop and mobile", async () => {
+  for (const width of [320, 1440]) {
+    const page = await browser.newPage({ viewport: { width, height: 900 }, reducedMotion: "reduce", colorScheme: "light" });
+    try {
+      await page.goto(origin);
+      await checkAccessibility(page);
+    } finally {
+      await page.close();
+    }
   }
 });

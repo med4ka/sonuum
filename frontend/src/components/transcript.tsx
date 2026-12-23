@@ -7,14 +7,19 @@ export default function Transcript({ id }: { id: string }) {
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [language, setLanguage] = useState<SpeechLanguage>("auto");
   const [text, setText] = useState<string | null>(null);
+  const [checked, setChecked] = useState(0);
   const [pending, setPending] = useState(false);
   const [notice, setNotice] = useState("");
   const [status, setStatus] = useState("");
+  const [opened, setOpened] = useState(false);
   const request = useRef<AbortController | null>(null);
 
   useEffect(() => {
+    if (!opened) return;
     const controller = new AbortController();
-    void speechIsAvailable(controller.signal).then(setEnabled).catch(() => {
+    void speechIsAvailable(controller.signal).then((available) => {
+      if (!controller.signal.aborted) setEnabled(available);
+    }).catch(() => {
       if (!controller.signal.aborted) {
         setEnabled(false);
         setNotice("Could not check the local speech engine.");
@@ -24,7 +29,7 @@ export default function Transcript({ id }: { id: string }) {
       controller.abort();
       request.current?.abort();
     };
-  }, []);
+  }, [checked, opened]);
 
   async function run() {
     if (request.current) return;
@@ -32,10 +37,10 @@ export default function Transcript({ id }: { id: string }) {
     request.current = controller;
     setPending(true);
     setNotice("");
-    setText(null);
     setStatus("");
     try {
-      setText(await transcribeAudio(id, language, controller.signal));
+      const result = await transcribeAudio(id, language, controller.signal);
+      if (!controller.signal.aborted) setText(result);
     } catch (error) {
       if (!controller.signal.aborted) setNotice(error instanceof Error ? error.message : "Transcription failed.");
     } finally {
@@ -44,8 +49,19 @@ export default function Transcript({ id }: { id: string }) {
     }
   }
 
+  async function copyTranscript(value: string) {
+    try {
+      await navigator.clipboard.writeText(value);
+      setStatus("Transcript copied.");
+    } catch {
+      setStatus("Select and copy the text from the transcript box.");
+    }
+  }
+
   return (
-    <details className="panel settings-panel">
+    <details className="panel settings-panel" onToggle={(event) => {
+      if (event.currentTarget.open) setOpened(true);
+    }}>
       <summary>Transcript</summary>
       <p className="settings-help">Transcribe the original recording without sending it off this device.</p>
       {enabled === null && <p role="status">Checking the local speech engine...</p>}
@@ -63,15 +79,18 @@ export default function Transcript({ id }: { id: string }) {
         </div>
       )}
       {notice && <p className="error-notice" role="alert">{notice}</p>}
+      {enabled === false && notice && (
+        <button type="button" className="text-button" onClick={() => {
+          setNotice("");
+          setEnabled(null);
+          setChecked((attempt) => attempt + 1);
+        }}>Retry speech engine check</button>
+      )}
       {text === "" && <p>No speech was detected.</p>}
       {text && (
         <div className="transcript-output">
           <label>Transcribed text<textarea readOnly rows={7} value={text} /></label>
-          <button type="button" className="text-button" onClick={() => {
-            void navigator.clipboard.writeText(text).then(() => setStatus("Transcript copied.")).catch(() => {
-              setStatus("Select and copy the text from the transcript box.");
-            });
-          }}>Copy transcript</button>
+          <button type="button" className="text-button" onClick={() => void copyTranscript(text)}>Copy transcript</button>
         </div>
       )}
       <p className="status-line" role="status">{pending ? "Transcribing locally..." : status}</p>

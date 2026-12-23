@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { motion } from "framer-motion";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { formatTime, type Analysis } from "../lib/audio";
 import { renderWav, type Preset, type RenderSettings } from "../lib/adjustments";
 import Presets from "./presets";
@@ -21,11 +22,17 @@ export default function Editor({ recording, locked, close }: Props) {
   const [preview, setPreview] = useState<Preview | null>(null);
   const [mode, setMode] = useState<"original" | "preview">("original");
   const [position, setPosition] = useState(0);
+  const latestPosition = useRef(0);
+  const [volume, setVolume] = useState(100);
+  const [muted, setMuted] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [pending, setPending] = useState<"preview" | "export" | null>(null);
-  const [notice, setNotice] = useState("");
+  const [playbackError, setPlaybackError] = useState("");
+  const [renderError, setRenderError] = useState("");
   const [status, setStatus] = useState("");
   const audio = useRef<HTMLAudioElement>(null);
+  const recordingTitle = useRef<HTMLHeadingElement>(null);
+  const trimStartInput = useRef<HTMLInputElement>(null);
   const request = useRef<AbortController | null>(null);
   const previewUrl = useRef<string | null>(null);
   const seekOnLoad = useRef<number | null>(null);
@@ -40,13 +47,25 @@ export default function Editor({ recording, locked, close }: Props) {
   const settings = validRange && validTarget
     ? { start_frame: startFrame, end_frame: endFrame, target_peak_dbfs: peak }
     : null;
+  const outputDuration = validRange ? (endFrame - startFrame) / rate : null;
+  const removedDuration = validRange ? (full.end - (endFrame - startFrame)) / rate : null;
+  const canResetTrim = !validRange || startFrame !== full.start || endFrame !== full.end;
   const suggested = analysis.suggested_frames;
   const usesSuggestion = Boolean(suggested && validRange && suggested.start === startFrame && suggested.end === endFrame);
   const chosen = mode === "preview" ? preview : null;
   const offset = chosen ? chosen.settings.start_frame / rate : 0;
   const end = chosen ? chosen.settings.end_frame / rate : analysis.duration_seconds;
+  // The waveform uses source time, while the transport describes the audible clip.
+  const elapsed = formatTime(clamp(position, offset, end) - offset);
+  const duration = formatTime(chosen
+    ? (chosen.settings.end_frame - chosen.settings.start_frame) / rate
+    : analysis.duration_seconds);
   const playingUrl = chosen?.url ?? url;
   const lockedControls = locked || pending !== null;
+
+  useLayoutEffect(() => {
+    recordingTitle.current?.focus({ preventScroll: true });
+  }, []);
 
   useEffect(() => () => {
     request.current?.abort();
@@ -57,15 +76,22 @@ export default function Editor({ recording, locked, close }: Props) {
     return Math.max(first, Math.min(last, time));
   }
 
+  function movePlayhead(time: number) {
+    latestPosition.current = time;
+    setPosition(time);
+  }
+
   function switchAudio(next: "original" | "preview", selected: Preview | null) {
     if (next === "preview" && !selected) return;
     const first = selected ? selected.settings.start_frame / rate : 0;
     const last = selected ? selected.settings.end_frame / rate : analysis.duration_seconds;
-    const destination = clamp(position, first, last);
+    // Rendering can finish after another seek or after playback has advanced.
+    const destination = clamp(latestPosition.current, first, last);
     audio.current?.pause();
     seekOnLoad.current = destination - first;
-    setPosition(destination);
+    movePlayhead(destination);
     setPlaying(false);
+    setPlaybackError("");
     setMode(next);
   }
 
@@ -77,7 +103,7 @@ export default function Editor({ recording, locked, close }: Props) {
     }
     setPreview(null);
     setDraft(next);
-    setNotice("");
+    setRenderError("");
     setStatus("");
   }
 
@@ -93,8 +119,14 @@ export default function Editor({ recording, locked, close }: Props) {
     const player = audio.current;
     if (!player) return;
     const source = clamp(next, offset, end);
-    player.currentTime = source - offset;
-    setPosition(source);
+    if (player.readyState === HTMLMediaElement.HAVE_NOTHING) {
+      // A seek before metadata arrives replaces the position queued by the switch.
+      seekOnLoad.current = source - offset;
+    } else {
+      seekOnLoad.current = null;
+      player.currentTime = source - offset;
+    }
+    movePlayhead(source);
   }
 
   async function togglePlayback() {
@@ -107,16 +139,50 @@ export default function Editor({ recording, locked, close }: Props) {
     try {
       await player.play();
     } catch {
-      setNotice("Sonuum could not play this recording.");
+      if (audio.current === player) setPlaybackError("Sonuum could not play this recording.");
     }
   }
+
+  useLayoutEffect(() => {
+    // Switching versions replaces the media element, including its native volume.
+    if (!audio.current) return;
+    audio.current.volume = volume / 100;
+    audio.current.muted = muted;
+  }, [playingUrl, volume, muted]);
+
+  const shortcut = useEffectEvent((event: KeyboardEvent) => {
+    if (locked || audio.current?.closest("[hidden]") || event.defaultPrevented || event.isComposing
+      || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+    const target = event.target;
+    if (!(target instanceof HTMLElement) || target.isContentEditable
+      || target.closest('input, textarea, select, [role="slider"], [role="textbox"]')) return;
+    switch (event.key.toLowerCase()) {
+      case " ":
+        if (target.closest("button, summary, a")) return;
+        if (!event.repeat) void togglePlayback();
+        break;
+      case "m":
+        if (!event.repeat) setMuted((value) => !value);
+        break;
+      case "arrowleft": seek(latestPosition.current - 5); break;
+      case "arrowright": seek(latestPosition.current + 5); break;
+      default: return;
+    }
+    event.preventDefault();
+  });
+
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) { shortcut(event); }
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, []);
 
   async function render(output: "preview" | "export") {
     if (!settings || request.current) return;
     const controller = new AbortController();
     request.current = controller;
     setPending(output);
-    setNotice("");
+    setRenderError("");
     setStatus("");
     try {
       const result = await renderWav(analysis.id, output, settings, controller.signal);
@@ -138,7 +204,7 @@ export default function Editor({ recording, locked, close }: Props) {
         setStatus("WAV download started.");
       }
     } catch (error) {
-      if (!controller.signal.aborted) setNotice(error instanceof Error ? error.message : "Could not render WAV.");
+      if (!controller.signal.aborted) setRenderError(error instanceof Error ? error.message : "Could not render WAV.");
     } finally {
       request.current = null;
       if (!controller.signal.aborted) setPending(null);
@@ -151,12 +217,11 @@ export default function Editor({ recording, locked, close }: Props) {
 
   return (
     <>
-      {notice && <p className="error-notice" role="alert">{notice}</p>}
       <div className="recording-grid">
         <section className="panel editor" aria-labelledby="recording-title">
           <div className="recording-header">
             <div>
-              <h2 id="recording-title">{name}</h2>
+              <h2 id="recording-title" ref={recordingTitle} tabIndex={-1}>{name}</h2>
               <p>PCM WAV &middot; {analysis.channels === 2 ? "Stereo" : "Mono"} &middot; {rate / 1000} kHz</p>
             </div>
             <button className="text-button close-button" type="button" disabled={locked} onClick={close}>Close recording</button>
@@ -167,6 +232,8 @@ export default function Editor({ recording, locked, close }: Props) {
             position={position}
             range={validRange ? { start: startFrame, end: endFrame } : null}
             seek={seek}
+            select={selectRange}
+            disabled={lockedControls}
           />
           <audio
             key={playingUrl}
@@ -179,30 +246,109 @@ export default function Editor({ recording, locked, close }: Props) {
                 seekOnLoad.current = null;
               }
             }}
-            onPlay={() => setPlaying(true)}
+            onPlay={() => { setPlaying(true); setPlaybackError(""); }}
             onPause={() => setPlaying(false)}
             onEnded={() => setPlaying(false)}
-            onTimeUpdate={(event) => setPosition(clamp(offset + event.currentTarget.currentTime, offset, end))}
-            onError={() => setNotice("Playback is unavailable for this recording.")}
+            onTimeUpdate={(event) => {
+              if (event.currentTarget === audio.current) {
+                movePlayhead(clamp(offset + event.currentTarget.currentTime, offset, end));
+              }
+            }}
+            onError={() => setPlaybackError("Playback is unavailable for this recording.")}
           />
           <div className="transport">
             <button type="button" className="play-button" aria-label={playing ? "Pause recording" : "Play recording"} onClick={() => void togglePlayback()}>
-              <span className={playing ? "pause-glyph" : "play-glyph"} aria-hidden="true" />
+              <span key={String(playing)} className={playing ? "pause-glyph" : "play-glyph"} aria-hidden="true" />
             </button>
-            <span className="elapsed">{formatTime(position)} / {formatTime(analysis.duration_seconds)}</span>
+            <span className="elapsed">{elapsed} / {duration}</span>
             <input type="range" min={offset} max={end} step="any"
               value={clamp(position, offset, end)}
               aria-label="Playback position"
-              aria-valuetext={`${formatTime(position)} of ${formatTime(analysis.duration_seconds)}`}
+              aria-valuetext={`${elapsed} of ${duration}`}
               onChange={(event) => seek(event.currentTarget.valueAsNumber)}
             />
+            <div className="volume">
+              <button type="button" aria-label={muted ? "Unmute" : "Mute"} onClick={() => setMuted(!muted)}>
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                  strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M3 9h4l5-4v14l-5-4H3z" />
+                  {muted ? <path d="m16 10 5 5m0-5-5 5" /> : <>
+                    <path d="M16 9a5 5 0 0 1 0 6" />
+                    {volume > 50 && <path d="M19 6a9 9 0 0 1 0 12" />}
+                  </>}
+                </svg>
+              </button>
+              <input aria-label="Playback volume" type="range" min="0" max="100"
+                value={muted ? 0 : volume} aria-valuetext={muted ? "Muted" : volume + "%"}
+                onChange={(event) => {
+                  const next = event.currentTarget.valueAsNumber;
+                  if (next > 0) setVolume(next);
+                  setMuted(next === 0);
+                }} />
+              <span aria-hidden="true">{muted ? 0 : volume}%</span>
+            </div>
           </div>
+          {playbackError && <p className="settings-error" role="alert">{playbackError}</p>}
           <div className="comparison">
             <div className="audio-modes" role="group" aria-label="Playback version">
-              <button type="button" aria-pressed={mode === "original"} disabled={locked || mode === "original"} onClick={() => switchAudio("original", null)}>Original</button>
-              <button type="button" aria-pressed={mode === "preview"} disabled={locked || !preview || mode === "preview"} onClick={() => switchAudio("preview", preview)}>Preview</button>
+              <button type="button" aria-pressed={mode === "original"} disabled={locked || mode === "original"} onClick={() => switchAudio("original", null)}>
+                {mode === "original" && <motion.span className="selection" layoutId="version" />}Original
+              </button>
+              <button type="button" aria-pressed={mode === "preview"} disabled={locked || !preview || mode === "preview"} onClick={() => switchAudio("preview", preview)}>
+                {mode === "preview" && <motion.span className="selection" layoutId="version" />}Preview
+              </button>
             </div>
-            <p className="status-line" role="status">{pending === "preview" ? "Preparing preview..." : pending === "export" ? "Preparing WAV..." : status}</p>
+          </div>
+          <details className="shortcuts">
+            <summary>Keyboard shortcuts</summary>
+            <p><kbd>Space</kbd> Play or pause &middot; <kbd>M</kbd> Mute or restore volume</p>
+            <p><kbd>&larr;</kbd> <kbd>&rarr;</kbd> Seek 5 seconds. On a trim handle, move 10 ms or hold Shift to move one frame.</p>
+            <p>Shortcuts leave typing and native controls alone. Volume only affects playback.</p>
+          </details>
+        </section>
+
+        <section className="panel settings-panel" aria-labelledby="adjust-title">
+          <h2 id="adjust-title">Adjust recording</h2>
+          <div className="settings-fields">
+            <label>Trim start (s)
+              <input ref={trimStartInput} type="number" min="0" max={analysis.duration_seconds} step="any" value={draft.start} disabled={lockedControls}
+                aria-invalid={!validRange} aria-describedby={validRange ? undefined : "trim-error"}
+                onChange={(event) => updateDraft({ ...draft, start: event.currentTarget.value })} />
+            </label>
+            <label>Trim end (s)
+              <input type="number" min="0" max={analysis.duration_seconds} step="any" value={draft.end} disabled={lockedControls}
+                aria-invalid={!validRange} aria-describedby={validRange ? undefined : "trim-error"}
+                onChange={(event) => updateDraft({ ...draft, end: event.currentTarget.value })} />
+            </label>
+            <label>Target peak (dBFS)
+              <input type="number" min="-12" max="-0.5" step="0.1" value={draft.target} disabled={lockedControls}
+                aria-invalid={!validTarget} aria-describedby={validTarget ? undefined : "peak-error"}
+                onChange={(event) => updateDraft({ ...draft, target: event.currentTarget.value })} />
+            </label>
+          </div>
+          {!validRange && <p className="settings-error" id="trim-error">Choose a start before the end within the recording.</p>}
+          {!validTarget && <p className="settings-error" id="peak-error">Choose a target from -12 to -0.5 dBFS.</p>}
+          {settings && outputDuration !== null && removedDuration !== null && (
+            <dl className="export-summary" aria-label="Export summary">
+              <div><dt>Original</dt><dd>{analysis.duration_seconds.toFixed(3)} s</dd></div>
+              <div><dt>Export duration</dt><dd>{outputDuration.toFixed(3)} s</dd></div>
+              {removedDuration > 0 && <div><dt>Removed</dt><dd>{removedDuration.toFixed(3)} s</dd></div>}
+              <div><dt>Target peak</dt><dd>{settings.target_peak_dbfs} dBFS</dd></div>
+            </dl>
+          )}
+          {renderError && <p className="settings-error" role="alert">{renderError}</p>}
+          <div className="settings-actions">
+            {suggested && <button type="button" className="text-button" disabled={lockedControls || usesSuggestion} onClick={() => selectRange(suggested)}>Use suggested trim</button>}
+            {canResetTrim && <button type="button" className="text-button" disabled={lockedControls} onClick={() => {
+              selectRange(full);
+              trimStartInput.current?.focus();
+            }}>Reset trim</button>}
+            <button type="button" className="secondary-button" disabled={lockedControls || !settings} onClick={() => void render("preview")}>Prepare preview</button>
+            <button type="button" className="primary-button export-button" disabled={lockedControls || !settings} onClick={() => void render("export")}>Export WAV</button>
+            <p className="status-line" role="status">
+              {!pending && status === "WAV download started." && <span className="check" aria-hidden="true" />}
+              {pending === "preview" ? "Preparing preview..." : pending === "export" ? "Preparing WAV..." : status}
+            </p>
           </div>
         </section>
 
@@ -219,35 +365,6 @@ export default function Editor({ recording, locked, close }: Props) {
           {preview?.limited && <p className="finding-note">Gain is capped at +12 dB.</p>}
         </aside>
       </div>
-
-      <section className="panel settings-panel" aria-labelledby="adjust-title">
-        <h2 id="adjust-title">Adjust recording</h2>
-        <div className="settings-fields">
-          <label>Trim start (s)
-            <input type="number" min="0" max={analysis.duration_seconds} step="any" value={draft.start} disabled={lockedControls}
-              aria-invalid={!validRange} aria-describedby={validRange ? undefined : "trim-error"}
-              onChange={(event) => updateDraft({ ...draft, start: event.currentTarget.value })} />
-          </label>
-          <label>Trim end (s)
-            <input type="number" min="0" max={analysis.duration_seconds} step="any" value={draft.end} disabled={lockedControls}
-              aria-invalid={!validRange} aria-describedby={validRange ? undefined : "trim-error"}
-              onChange={(event) => updateDraft({ ...draft, end: event.currentTarget.value })} />
-          </label>
-          <label>Target peak (dBFS)
-            <input type="number" min="-12" max="-0.5" step="0.1" value={draft.target} disabled={lockedControls}
-              aria-invalid={!validTarget} aria-describedby={validTarget ? undefined : "peak-error"}
-              onChange={(event) => updateDraft({ ...draft, target: event.currentTarget.value })} />
-          </label>
-        </div>
-        {!validRange && <p className="settings-error" id="trim-error">Choose a start before the end within the recording.</p>}
-        {!validTarget && <p className="settings-error" id="peak-error">Choose a target from -12 to -0.5 dBFS.</p>}
-        <div className="settings-actions">
-          {suggested && <button type="button" className="text-button" disabled={lockedControls || usesSuggestion} onClick={() => selectRange(suggested)}>Use suggested trim</button>}
-          {validRange && (startFrame !== 0 || endFrame !== full.end) && <button type="button" className="text-button" disabled={lockedControls} onClick={() => selectRange(full)}>Reset trim</button>}
-          <button type="button" className="secondary-button" disabled={lockedControls || !settings} onClick={() => void render("preview")}>Prepare preview</button>
-          <button type="button" className="primary-button export-button" disabled={lockedControls || !settings} onClick={() => void render("export")}>Export WAV</button>
-        </div>
-      </section>
       <div className="workbench-secondary">
         <Presets target={validTarget ? peak : null} trimEdges={usesSuggestion} disabled={lockedControls} apply={applyPreset} />
         <Transcript id={analysis.id} />

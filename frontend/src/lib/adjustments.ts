@@ -62,3 +62,19 @@ export async function transcribeAudio(id: string, language: SpeechLanguage, sign
   const result: { text: string } = await (await checked(await fetch(analysisPath(id, "transcript"), jsonRequest({ language }, signal)))).json();
   return result.text;
 }
+
+export type HistoryEntry = {
+  id: string;
+  created_at_ms: number;
+  duration_seconds: number;
+  sample_peak_dbfs: number | null;
+  near_full_scale_samples: number;
+};
+
+export async function getHistory(signal: AbortSignal): Promise<HistoryEntry[]> {
+  return (await checked(await fetch("/api/history", { signal }))).json() as Promise<HistoryEntry[]>;
+}
+
+export async function clearHistory(): Promise<void> {
+  await checked(await fetch("/api/history", { method: "DELETE" }));
+}

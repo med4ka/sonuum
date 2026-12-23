@@ -18,6 +18,7 @@ export default function Presets({ target, trimEdges, disabled, apply }: Props) {
   const [ready, setReady] = useState(false);
   const [notice, setNotice] = useState("");
   const [status, setStatus] = useState("");
+  const [opened, setOpened] = useState(false);
   const request = useRef<AbortController | null>(null);
 
   async function load(signal: AbortSignal) {
@@ -30,13 +31,14 @@ export default function Presets({ target, trimEdges, disabled, apply }: Props) {
   }
 
   useEffect(() => {
+    if (!opened) return;
     const controller = new AbortController();
     void load(controller.signal);
     return () => {
       controller.abort();
       request.current?.abort();
     };
-  }, []);
+  }, [opened]);
 
   async function update(operation: (signal: AbortSignal) => Promise<void>) {
     if (request.current) return;
@@ -67,7 +69,9 @@ export default function Presets({ target, trimEdges, disabled, apply }: Props) {
   }
 
   return (
-    <details className="panel settings-panel">
+    <details className="panel settings-panel" onToggle={(event) => {
+      if (event.currentTarget.open) setOpened(true);
+    }}>
       <summary>Presets</summary>
       <p className="settings-help">A preset stores the target peak and whether to use the suggested quiet-edge trim.</p>
       {!ready && !notice && <p role="status">Loading presets...</p>}

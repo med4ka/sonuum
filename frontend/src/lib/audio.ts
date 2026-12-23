@@ -73,19 +73,20 @@ export function createDemo(): File {
   const spans = [[0.8, 3.5], [4.0, 6.8], [7.2, 9.1], [9.5, 12.4], [12.8, 15.25]];
   const tau = Math.PI * 2;
   let phase = 0;
-  for (let frame = 0; frame < frames; frame += 1) {
-    const t = frame / sampleRate;
-    const span = spans.find(([start, end]) => t >= start && t < end);
-    if (!span) continue;
-    const [start, end] = span;
-    const position = t - start;
-    const edge = Math.min(1, position * 15, (end - t) * 14);
-    const syllables = 0.32 + 0.68 * (0.5 + 0.5 * Math.sin(tau * 2.6 * position)) ** 2;
-    const phrase = 0.74 + 0.26 * Math.sin(tau * 0.46 * t + 0.35);
-    phase += tau * (122 + 24 * Math.sin(tau * 0.7 * t)) / sampleRate;
-    const sample = oscillate(phase) * edge * syllables * phrase * 16_000;
-    view.setInt16(44 + frame * 4, Math.round(sample), true);
-    view.setInt16(46 + frame * 4, Math.round(sample * 0.77), true);
+  // A new buffer already contains silence. Only synthesize the active phrases.
+  for (const [start, end] of spans) {
+    const last = Math.round(end * sampleRate);
+    for (let frame = Math.round(start * sampleRate); frame < last; frame += 1) {
+      const t = frame / sampleRate;
+      const position = t - start;
+      const edge = Math.min(1, position * 15, (end - t) * 14);
+      const syllables = 0.32 + 0.68 * (0.5 + 0.5 * Math.sin(tau * 2.6 * position)) ** 2;
+      const phrase = 0.74 + 0.26 * Math.sin(tau * 0.46 * t + 0.35);
+      phase += tau * (122 + 24 * Math.sin(tau * 0.7 * t)) / sampleRate;
+      const sample = oscillate(phase) * edge * syllables * phrase * 16_000;
+      view.setInt16(44 + frame * 4, Math.round(sample), true);
+      view.setInt16(46 + frame * 4, Math.round(sample * 0.77), true);
+    }
   }
   return new File([wav], "Sonuum demo.wav", { type: "audio/wav" });
 }
