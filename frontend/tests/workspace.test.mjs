@@ -53,6 +53,22 @@ after(async () => {
   if (data) await rm(data, { recursive: true, force: true });
 });
 
+async function closeWorkspace(page) {
+  // The shared server has four session slots. Closing a browser context can
+  // cancel pagehide requests, so wait for the normal release before teardown.
+  try {
+    if (await page.locator("audio").count()) {
+      if (await page.getByRole("heading", { name: "Analysis history" }).isVisible()) {
+        await page.getByRole("button", { name: "Studio" }).click();
+      }
+      await page.getByRole("button", { name: "Close recording" }).click({ timeout: 5000 });
+      await page.getByRole("heading", { name: "Drop a WAV here" }).waitFor({ timeout: 5000 });
+    }
+  } finally {
+    await page.close();
+  }
+}
+
 async function demo(page) {
   await page.getByRole("button", { name: "Try demo" }).click();
   await page.getByRole("heading", { name: "Sonuum demo.wav" }).waitFor();
@@ -116,7 +132,7 @@ test("inspects a real demo WAV, draws both waveform channels, and seeks by keybo
     await page.locator("button:focus").filter({ hasText: "Open WAV" }).waitFor();
     assert.deepEqual(issues, []);
   } finally {
-    await page.close();
+    await closeWorkspace(page);
   }
 });
 
@@ -154,7 +170,7 @@ test("recovers from a rejected WAV and fits the ready workspace at 390 px", asyn
     const trimmed = Number(await page.getByLabel("Trim start (s)", { exact: true }).inputValue());
     assert.ok(Math.abs(trimmed - 4) < .1);
   } finally {
-    await page.close();
+    await closeWorkspace(page);
   }
 });
 
@@ -224,7 +240,7 @@ test("compares a trimmed preview, downloads identical WAV bytes, and saves a pre
     assert.equal(await page.getByLabel("Target peak (dBFS)", { exact: true }).inputValue(), "-3");
     assert.equal(await page.getByLabel("Trim start (s)", { exact: true }).inputValue(), "0");
   } finally {
-    await page.close();
+    await closeWorkspace(page);
   }
 });
 
@@ -261,7 +277,7 @@ test("shows offline transcription setup and displays returned text when enabled"
     assert.equal(await transcript.inputValue(), "Contoh transkrip lokal.");
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
   } finally {
-    await page.close();
+    await closeWorkspace(page);
   }
 });
 
@@ -285,7 +301,7 @@ test("clears saved analysis measurements without closing the current recording",
     await page.getByRole("button", { name: "Studio" }).click();
     assert.ok(await page.getByRole("heading", { name: "Sonuum demo.wav" }).isVisible());
   } finally {
-    await page.close();
+    await closeWorkspace(page);
   }
 });
 
@@ -309,7 +325,7 @@ test("keeps the theme and pauses the studio while browsing history", async () =>
     assert.equal(await start.inputValue(), "2");
     assert.equal(await page.locator("canvas").evaluate((canvas) => getComputedStyle(canvas).animationName), "none");
   } finally {
-    await page.close();
+    await closeWorkspace(page);
   }
 });
 
@@ -399,7 +415,7 @@ test("edits waveform bounds at different zoom levels and isolates listening cont
     await demo(page);
     await checkAudioTools(page);
   } finally {
-    await page.close();
+    await closeWorkspace(page);
   }
 });
 
@@ -440,7 +456,7 @@ test("keeps keyboard focus, loads panels once and wraps long preset names", asyn
     await page.goto(origin);
     await checkPanelAccess(page);
   } finally {
-    await page.close();
+    await closeWorkspace(page);
   }
 });
 
@@ -475,7 +491,7 @@ test("shows failed exports on mobile and preserves the adjustment for retry", as
     await demo(page);
     await checkExportRecovery(page);
   } finally {
-    await page.close();
+    await closeWorkspace(page);
   }
 });
 
@@ -511,7 +527,7 @@ test("checks accessible controls and page width on desktop and mobile", async ()
       await page.goto(origin);
       await checkAccessibility(page);
     } finally {
-      await page.close();
+      await closeWorkspace(page);
     }
   }
 });
