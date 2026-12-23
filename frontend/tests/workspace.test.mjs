@@ -518,6 +518,9 @@ async function checkAccessibility(page) {
   await page.getByRole("button", { name: "History", exact: true }).click();
   await page.getByRole("table", { name: "Saved analysis measurements" }).waitFor();
   await audit("Analysis history");
+  const measurements = page.getByRole("region", { name: "Analysis measurements" });
+  await measurements.focus();
+  assert.ok(await measurements.evaluate((region) => document.activeElement === region));
 }
 
 test("checks accessible controls and page width on desktop and mobile", async () => {

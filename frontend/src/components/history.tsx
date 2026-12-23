@@ -71,7 +71,7 @@ export default function History() {
               <p className="settings-help">Showing {Math.min(visibleEntryLimit, current.entries.length)} of {current.entries.length} saved analyses.</p>
               <button className="text-button" type="button" onClick={() => void removeHistory()}>Clear history</button>
             </div>
-            <div className="history-table">
+            <div className="history-table" tabIndex={0} role="region" aria-label="Analysis measurements">
               <table aria-label="Saved analysis measurements">
                 <thead>
                   <tr><th scope="col">Analyzed</th><th scope="col">Duration</th><th scope="col">Sample peak</th><th scope="col">Near full scale</th></tr>

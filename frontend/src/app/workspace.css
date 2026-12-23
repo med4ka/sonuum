@@ -346,6 +346,7 @@ html { scroll-padding-top: 90px; }
 
 .history-actions { display: flex; justify-content: space-between; flex-wrap: wrap; gap: .4rem 1rem; align-items: center; }
 .history-table { overflow-x: auto; }
+.history-table:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .history-table table { width: 100%; border-collapse: collapse; font-size: .9rem; font-variant-numeric: tabular-nums; }
 .history-table th, .history-table td { text-align: start; padding: .6rem .5rem; border-top: 1px solid var(--line); }
 .history-table th { color: var(--muted); }
