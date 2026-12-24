@@ -4,6 +4,9 @@ import { motion } from "framer-motion";
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { formatTime, type Analysis } from "../lib/audio";
 import { renderWav, type Preset, type RenderSettings } from "../lib/adjustments";
+import { curves, dry, hasSpace, monitor, renderEffects, type Curve } from "../lib/equalizer";
+import Spectrum from "./spectrum";
+import Equalizer, { RoomControls } from "./equalizer";
 import Presets from "./presets";
 import Transcript from "./transcript";
 import Waveform from "./waveform";
@@ -25,6 +28,16 @@ export default function Editor({ recording, locked, close }: Props) {
   const latestPosition = useRef(0);
   const [volume, setVolume] = useState(100);
   const [muted, setMuted] = useState(false);
+  const [speed, setSpeed] = useState(1);
+  const [spectrum, setSpectrum] = useState(false);
+  const [space, setSpace] = useState(dry);
+  const [curve, setCurve] = useState<Curve>(curves.Flat);
+  const [bypass, setBypass] = useState(false);
+  const activeCurve = bypass ? curves.Flat : curve;
+  const hasEq = activeCurve.some(Boolean);
+  const context = useRef<AudioContext | null>(null);
+  const live = useRef<ReturnType<typeof monitor> | null>(null);
+  const resumeOnLoad = useRef(false);
   const [playing, setPlaying] = useState(false);
   const [pending, setPending] = useState<"preview" | "export" | null>(null);
   const [playbackError, setPlaybackError] = useState("");
@@ -69,6 +82,7 @@ export default function Editor({ recording, locked, close }: Props) {
 
   useEffect(() => () => {
     request.current?.abort();
+    void context.current?.close();
     if (previewUrl.current) URL.revokeObjectURL(previewUrl.current);
   }, []);
 
@@ -95,17 +109,66 @@ export default function Editor({ recording, locked, close }: Props) {
     setMode(next);
   }
 
-  function updateDraft(next: Draft) {
+  function invalidatePreview() {
     if (mode === "preview") switchAudio("original", null);
     if (previewUrl.current) {
       URL.revokeObjectURL(previewUrl.current);
       previewUrl.current = null;
     }
     setPreview(null);
-    setDraft(next);
     setRenderError("");
     setStatus("");
   }
+
+  function updateDraft(next: Draft) {
+    invalidatePreview();
+    setDraft(next);
+  }
+
+  function prepareMonitor() {
+    if (!audio.current) return false;
+    try {
+      context.current ??= new AudioContext({ sampleRate: rate });
+      live.current ??= monitor(context.current, audio.current, analysis.channels);
+      if (context.current.state === "suspended") {
+        void context.current.resume().catch(() => setPlaybackError("Press Play to resume audio."));
+      }
+      return true;
+    } catch {
+      setPlaybackError("Audio effects and spectrum require Web Audio support.");
+      return false;
+    }
+  }
+
+  function changeMix(next: Curve, disabled: boolean, mix = space) {
+    if (mix === space && disabled === bypass && next.every((value, index) => value === curve[index])) return;
+    if (((!disabled && next.some(Boolean)) || hasSpace(mix)) && !prepareMonitor()) return;
+    resumeOnLoad.current = mode === "preview" && playing;
+    invalidatePreview();
+    setCurve(next);
+    setBypass(disabled);
+    setSpace(mix);
+  }
+
+  useLayoutEffect(() => () => {
+    live.current?.disconnect();
+    live.current = null;
+  }, [playingUrl]);
+
+  function syncMonitor() {
+    if (!audio.current || audio.current.paused || audio.current.seeking || muted) {
+      live.current?.stop();
+      return;
+    }
+    // A prepared WAV already contains the effects. Only analyse its playback.
+    if (mode === "preview") live.current?.update(curves.Flat, dry, null);
+    else live.current?.update(activeCurve, space, analysis.sample_peak_dbfs);
+  }
+
+  const refreshMonitor = useEffectEvent(syncMonitor);
+  useLayoutEffect(() => {
+    refreshMonitor();
+  }, [activeCurve, space, playingUrl, playing, muted, spectrum]);
 
   function selectRange(range: { start: number; end: number }, target = draft.target) {
     updateDraft({ start: String(range.start / rate), end: String(range.end / rate), target });
@@ -137,6 +200,7 @@ export default function Editor({ recording, locked, close }: Props) {
       return;
     }
     try {
+      if ((spectrum || hasEq || hasSpace(space) || live.current) && !prepareMonitor()) return;
       await player.play();
     } catch {
       if (audio.current === player) setPlaybackError("Sonuum could not play this recording.");
@@ -149,6 +213,14 @@ export default function Editor({ recording, locked, close }: Props) {
     audio.current.volume = volume / 100;
     audio.current.muted = muted;
   }, [playingUrl, volume, muted]);
+
+  useLayoutEffect(() => {
+    const player = audio.current;
+    if (!player) return;
+    player.preservesPitch = true;
+    player.defaultPlaybackRate = speed;
+    player.playbackRate = speed;
+  }, [playingUrl, speed]);
 
   const shortcut = useEffectEvent((event: KeyboardEvent) => {
     if (locked || audio.current?.closest("[hidden]") || event.defaultPrevented || event.isComposing
@@ -177,15 +249,32 @@ export default function Editor({ recording, locked, close }: Props) {
     return () => document.removeEventListener("keydown", onKey);
   }, []);
 
+  function download(url: string) {
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = "sonuum-edit.wav";
+    anchor.click();
+    setStatus("WAV download started.");
+  }
+
   async function render(output: "preview" | "export") {
     if (!settings || request.current) return;
+    // Every edit invalidates the preview. Reusing it avoids a second render and
+    // preserves the exact PCM samples the listener approved, including reverb.
+    if (output === "export" && preview) {
+      setRenderError("");
+      download(preview.url);
+      return;
+    }
     const controller = new AbortController();
     request.current = controller;
     setPending(output);
     setRenderError("");
     setStatus("");
     try {
-      const result = await renderWav(analysis.id, output, settings, controller.signal);
+      const rendered = await renderWav(analysis.id, output, settings, controller.signal);
+      if (controller.signal.aborted) return;
+      const result = await renderEffects(rendered, activeCurve, space, rate, analysis.channels, endFrame - startFrame, controller.signal);
       if (controller.signal.aborted) return;
       const generated = URL.createObjectURL(result.audio);
       if (output === "preview") {
@@ -196,12 +285,8 @@ export default function Editor({ recording, locked, close }: Props) {
         switchAudio("preview", updated);
         setStatus("Preview ready.");
       } else {
-        const anchor = document.createElement("a");
-        anchor.href = generated;
-        anchor.download = "sonuum-edit.wav";
-        anchor.click();
+        download(generated);
         window.setTimeout(() => URL.revokeObjectURL(generated), 2000);
-        setStatus("WAV download started.");
       }
     } catch (error) {
       if (!controller.signal.aborted) setRenderError(error instanceof Error ? error.message : "Could not render WAV.");
@@ -245,8 +330,14 @@ export default function Editor({ recording, locked, close }: Props) {
                 event.currentTarget.currentTime = seekOnLoad.current;
                 seekOnLoad.current = null;
               }
+              if (resumeOnLoad.current) {
+                resumeOnLoad.current = false;
+                void togglePlayback();
+              }
             }}
-            onPlay={() => { setPlaying(true); setPlaybackError(""); }}
+            onSeeking={() => live.current?.stop()}
+            onSeeked={syncMonitor}
+            onPlay={() => { syncMonitor(); setPlaying(true); setPlaybackError(""); }}
             onPause={() => setPlaying(false)}
             onEnded={() => setPlaying(false)}
             onTimeUpdate={(event) => {
@@ -292,13 +383,33 @@ export default function Editor({ recording, locked, close }: Props) {
           <div className="comparison">
             <div className="audio-modes" role="group" aria-label="Playback version">
               <button type="button" aria-pressed={mode === "original"} disabled={locked || mode === "original"} onClick={() => switchAudio("original", null)}>
-                {mode === "original" && <motion.span className="selection" layoutId="version" />}Original
+                {mode === "original" && <motion.span className="selection" layoutId="version" />}{hasSpace(space) ? "Live mix" : hasEq ? "Live EQ" : "Original"}
               </button>
               <button type="button" aria-pressed={mode === "preview"} disabled={locked || !preview || mode === "preview"} onClick={() => switchAudio("preview", preview)}>
                 {mode === "preview" && <motion.span className="selection" layoutId="version" />}Preview
               </button>
             </div>
+            <div className="listening">
+              <button type="button" aria-pressed={spectrum} onClick={() => {
+                if (spectrum || prepareMonitor()) setSpectrum(!spectrum);
+              }}>
+                <svg viewBox="0 0 20 20" aria-hidden="true" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                  <path d="M2 8v4m4-8v12m4-14v16m4-12v8m4-6v4" />
+                </svg>
+                Spectrum
+              </button>
+              <select aria-label="Playback speed" title="Playback speed only. Export keeps the original speed."
+                value={speed} onChange={(event) => setSpeed(Number(event.currentTarget.value))}>
+                {[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((value) =>
+                  <option key={value} value={value}>{value}&times;</option>)}
+              </select>
+            </div>
           </div>
+          {speed !== 1 && <p className="settings-help">Playback only. Export keeps the original speed.</p>}
+          {spectrum && <Spectrum playing={playing && !muted} rate={rate} read={() => live.current?.analyser} />}
+          <Equalizer curve={curve} bypass={bypass} disabled={lockedControls} change={changeMix} />
+          <RoomControls space={space} stereo={analysis.channels === 2} disabled={lockedControls}
+            change={(next) => changeMix(curve, bypass, next)} />
           <details className="shortcuts">
             <summary>Keyboard shortcuts</summary>
             <p><kbd>Space</kbd> Play or pause &middot; <kbd>M</kbd> Mute or restore volume</p>

@@ -62,7 +62,7 @@ async function closeWorkspace(page) {
         await page.getByRole("button", { name: "Studio" }).click();
       }
       await page.getByRole("button", { name: "Close recording" }).click({ timeout: 5000 });
-      await page.getByRole("heading", { name: "Drop a WAV here" }).waitFor({ timeout: 5000 });
+      await page.getByRole("heading", { name: "Drop audio here" }).waitFor({ timeout: 5000 });
     }
   } finally {
     await page.close();
@@ -90,7 +90,7 @@ test("inspects a real demo WAV, draws both waveform channels, and seeks by keybo
     const issues = [];
     page.on("pageerror", (error) => issues.push(error.message));
     await page.goto(origin);
-    await page.getByRole("heading", { name: "Drop a WAV here" }).waitFor();
+    await page.getByRole("heading", { name: "Drop audio here" }).waitFor();
     assert.equal(await page.getByText("Runs locally", { exact: true }).count(), 0);
     await page.screenshot({ path: join(artifacts, "desktop-empty.png") });
     let continueUpload;
@@ -128,7 +128,7 @@ test("inspects a real demo WAV, draws both waveform channels, and seeks by keybo
     assert.ok(Number(await seek.inputValue()) > 0);
     await page.screenshot({ path: join(artifacts, "desktop-ready.png") });
     await page.getByRole("button", { name: "Close recording" }).click();
-    await page.getByRole("heading", { name: "Drop a WAV here" }).waitFor();
+    await page.getByRole("heading", { name: "Drop audio here" }).waitFor();
     await page.locator("button:focus").filter({ hasText: "Open WAV" }).waitFor();
     assert.deepEqual(issues, []);
   } finally {
@@ -143,7 +143,7 @@ test("recovers from a rejected WAV and fits the ready workspace at 390 px", asyn
     await page.getByLabel("WAV file").setInputFiles({
       name: "broken.wav",
       mimeType: "audio/wav",
-      buffer: Buffer.from("not a WAV"),
+      buffer: Buffer.from("RIFF0000WAVE"),
     });
     await page.getByRole("alert").filter({ hasText: "WAV header or sample data is invalid" }).waitFor();
     await page.screenshot({ path: join(artifacts, "mobile-error.png"), fullPage: true });
@@ -532,5 +532,216 @@ test("checks accessible controls and page width on desktop and mobile", async ()
     } finally {
       await closeWorkspace(page);
     }
+  }
+});
+
+function monoFixture(rate = 16000, seconds = 1) {
+  const pcm = Buffer.alloc(44 + rate * seconds * 2);
+  pcm.write("RIFF", 0);
+  pcm.writeUInt32LE(pcm.length - 8, 4);
+  pcm.write("WAVEfmt ", 8);
+  pcm.writeUInt32LE(16, 16);
+  pcm.writeUInt16LE(1, 20);
+  pcm.writeUInt16LE(1, 22);
+  pcm.writeUInt32LE(rate, 24);
+  pcm.writeUInt32LE(rate * 2, 28);
+  pcm.writeUInt16LE(2, 32);
+  pcm.writeUInt16LE(16, 34);
+  pcm.write("data", 36);
+  pcm.writeUInt32LE(pcm.length - 44, 40);
+  for (let i = 0; i < rate * seconds; i++) pcm.writeInt16LE(Math.round(Math.sin(i / 8) * 12000), 44 + 2 * i);
+  return pcm;
+}
+
+async function checkConverter(page) {
+  let uploads = 0;
+  page.on("request", (request) => {
+    if (request.method() === "POST" && request.url().endsWith("/api/analyses")) uploads++;
+  });
+  const convert = page.getByRole("button", { name: "Convert to WAV" });
+  assert.equal(await convert.count(), 1, "Offer conversion on the import screen");
+  const chooser = page.waitForEvent("filechooser");
+  await convert.click();
+  await (await chooser).setFiles({ name: "voice.wav", mimeType: "audio/wav", buffer: monoFixture() });
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download WAV" }).click();
+  const file = await download;
+  assert.equal(file.suggestedFilename(), "voice-converted.wav");
+  const { readFile } = await import("node:fs/promises");
+  const wav = await readFile(await file.path());
+  assert.equal(wav.toString("ascii", 0, 4), "RIFF");
+  assert.equal(wav.toString("ascii", 8, 16), "WAVEfmt ");
+  assert.equal(wav.readUInt32LE(4), wav.length - 8);
+  assert.equal(wav.readUInt16LE(20), 1);
+  assert.equal(wav.readUInt16LE(22), 1);
+  assert.equal(wav.readUInt32LE(24), 48000);
+  assert.equal(wav.readUInt16LE(34), 16);
+  assert.equal(wav.readUInt32LE(40), 96000);
+  assert.ok(wav.subarray(44).some((sample) => sample !== 0));
+  assert.equal(uploads, 0);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), page.viewportSize().width);
+  await page.getByRole("button", { name: "Open in Studio" }).click();
+  await page.getByRole("region", { name: "voice-converted.wav" }).locator("audio").waitFor({ state: "attached" });
+  assert.equal(uploads, 1);
+}
+
+test("converts audio locally and opens the downloaded format in Studio", async () => {
+  const page = await browser.newPage({ viewport: { width: 320, height: 740 } });
+  try {
+    await page.goto(origin);
+    await checkConverter(page);
+  } finally {
+    await closeWorkspace(page);
+  }
+});
+
+async function checkEqualizer(page) {
+  const rate = 48000;
+  const tone = monoFixture(rate, 6);
+  for (let i = 0; i < rate * 6; i++) {
+    const phase = 2 * Math.PI * i / rate;
+    tone.writeInt16LE(Math.round(7500 * (Math.sin(80 * phase) + Math.sin(2000 * phase))), 44 + i * 2);
+  }
+  await page.getByLabel("WAV file", { exact: true }).setInputFiles({ name: "two-tones.wav", mimeType: "audio/wav", buffer: tone });
+  await page.getByRole("heading", { name: "two-tones.wav" }).waitFor();
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const slider = (name) => page.getByRole("slider", { name, exact: true });
+  const panel = page.getByText("Equalizer", { exact: true });
+  assert.equal(await panel.count(), 1, "Expose equalizer controls next to playback");
+  await panel.click();
+  await button("Play recording").click();
+  await button("Bass Boost").click();
+  assert.equal(await slider("Bass").inputValue(), "6");
+  assert.ok(await page.locator("audio").evaluate((audio) => !audio.paused));
+  await button("Bypass").click();
+  assert.equal(await button("Bypass").getAttribute("aria-pressed"), "true");
+  await button("Bypass").click();
+  await slider("Treble").fill("2");
+  assert.equal(await slider("Bass").inputValue(), "6");
+  await button("Pause recording").click();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), page.viewportSize().width);
+  await slider("Playback volume").fill("15");
+  await page.getByLabel("Trim start (s)", { exact: true }).fill("1");
+  await page.getByLabel("Trim end (s)", { exact: true }).fill("3");
+  await page.getByLabel("Target peak (dBFS)", { exact: true }).fill("-3");
+  await button("Prepare preview").click();
+  await page.getByRole("button", { name: "Preview", exact: true, pressed: true }).waitFor();
+  const preview = await page.locator("audio").evaluate(async (audio) => {
+    const data = await (await fetch(audio.src)).arrayBuffer();
+    return Array.from(new Uint8Array(data));
+  });
+  const download = page.waitForEvent("download");
+  await button("Export WAV").click();
+  const { readFile } = await import("node:fs/promises");
+  const wav = await readFile(await (await download).path());
+  assert.deepEqual(wav, Buffer.from(preview));
+  assert.equal(wav.length, 44 + rate * 2 * 2);
+  let bass = 0, bassCos = 0, mid = 0, midCos = 0, peak = 0;
+  for (let i = 0; i < 2 * rate; i++) {
+    const value = wav.readInt16LE(44 + i * 2);
+    peak = Math.max(peak, Math.abs(value));
+    const phase = 2 * Math.PI * i / rate;
+    bass += value * Math.sin(80 * phase);
+    bassCos += value * Math.cos(80 * phase);
+    mid += value * Math.sin(2000 * phase);
+    midCos += value * Math.cos(2000 * phase);
+  }
+  // Measure both components so filter phase shifts do not bias the amplitude ratio.
+  assert.ok(Math.hypot(bass, bassCos) > Math.hypot(mid, midCos) * 1.4, "Boost lows relative to the midrange");
+  assert.ok(Math.abs(20 * Math.log10(peak / 32768) + 3) < 0.1);
+  await button("Flat").click();
+  assert.equal(await slider("Bass").inputValue(), "0");
+  assert.ok(await button("Preview").isDisabled());
+}
+
+test("applies live EQ and keeps preview and export aligned at the target peak", async () => {
+  const page = await browser.newPage({ viewport: { width: 390, height: 850 } });
+  try {
+    await page.goto(origin);
+    await checkEqualizer(page);
+    await page.getByText("Room & stereo", { exact: true }).click();
+    assert.ok(await page.getByRole("slider", { name: "Stereo width" }).isDisabled());
+    assert.ok(await page.getByRole("slider", { name: "Reverb" }).isEnabled());
+  } finally {
+    await closeWorkspace(page);
+  }
+});
+
+async function checkEffects(page) {
+  const rate = 44100;
+  // Leave the right channel silent and a half-second gap for the room decay.
+  const stereo = monoFixture(rate, 12);
+  stereo.writeUInt16LE(2, 22);
+  stereo.writeUInt32LE(rate * 4, 28);
+  stereo.writeUInt16LE(4, 32);
+  for (let i = 0; i < rate * 6; i++) stereo.writeInt16LE(0, 46 + i * 4);
+  stereo.fill(0, 44 + rate * 2 * 4, 44 + rate * 2.5 * 4);
+  await page.getByLabel("WAV file", { exact: true }).setInputFiles({ name: "left.wav", mimeType: "audio/wav", buffer: stereo });
+  await page.getByRole("heading", { name: "left.wav" }).waitFor();
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const slider = (name) => page.getByRole("slider", { name, exact: true });
+  const speed = page.getByRole("combobox", { name: "Playback speed" });
+  assert.equal(await speed.count(), 1, "Expose playback speed in the player");
+  await speed.selectOption("0.75");
+  await button("Spectrum").click();
+  await page.getByText("Room & stereo", { exact: true }).click();
+  await button("Play recording").click();
+  await page.waitForFunction(() => {
+    const canvas = document.querySelector(".spectrum canvas");
+    return canvas?.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data.some(Boolean);
+  });
+  await slider("Stereo width").fill("0");
+  await slider("Reverb").fill("35");
+  assert.equal(await page.locator("audio").evaluate((audio) => audio.playbackRate), 0.75);
+  await button("Pause recording").click();
+  await page.getByLabel("Trim start (s)", { exact: true }).fill("1");
+  await page.getByLabel("Trim end (s)", { exact: true }).fill("3");
+  await page.getByLabel("Target peak (dBFS)", { exact: true }).fill("-3");
+  await button("Prepare preview").click();
+  await page.getByRole("button", { name: "Preview", exact: true, pressed: true }).waitFor();
+  assert.equal(await page.locator("audio").evaluate((audio) => audio.playbackRate), 0.75);
+  await speed.selectOption("1.5");
+  const preview = await page.locator("audio").evaluate(async (audio) =>
+    Array.from(new Uint8Array(await (await fetch(audio.src)).arrayBuffer())));
+  const download = page.waitForEvent("download");
+  await button("Export WAV").click();
+  const { readFile } = await import("node:fs/promises");
+  const wav = await readFile(await (await download).path());
+  assert.deepEqual(wav, Buffer.from(preview));
+  assert.equal(wav.length, 44 + rate * 2 * 4);
+  assert.equal(wav.readUInt16LE(22), 2);
+  assert.equal(wav.readUInt32LE(24), rate);
+  let peak = 0, tail = 0;
+  for (let i = 0; i < rate * 2; i++) {
+    const left = wav.readInt16LE(44 + i * 4);
+    assert.equal(left, wav.readInt16LE(46 + i * 4), "Zero width centers both channels");
+    peak = Math.max(peak, Math.abs(left));
+    if (i > rate * 1.03 && i < rate * 1.2) tail = Math.max(tail, Math.abs(left));
+  }
+  assert.ok(tail > 100, "Reverb decays into the gap");
+  assert.ok(Math.abs(20 * Math.log10(peak / 32768) + 3) < 0.1);
+  await button("Reset effects").click();
+  assert.ok(await button("Preview").isDisabled());
+  assert.equal(await slider("Stereo width").inputValue(), "100");
+  assert.equal(await slider("Reverb").inputValue(), "0");
+  await slider("Stereo width").fill("150");
+  const widened = page.waitForEvent("download");
+  await button("Export WAV").click();
+  const direct = await readFile(await (await widened).path());
+  assert.equal(direct.length, wav.length);
+  // A left-only source at 150% width has L = 1.25x and R = -0.25x.
+  assert.ok(Math.abs(direct.readInt16LE(44)) > 100);
+  assert.ok(Math.abs(direct.readInt16LE(44) + 5 * direct.readInt16LE(46)) <= 3);
+  assert.equal(direct.readInt16LE(44 + rate * 4 + 4000), 0, "Reset clears the reverb tail");
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), page.viewportSize().width);
+}
+
+test("monitors the spectrum and exports room and stereo effects independently of speed", async () => {
+  const page = await browser.newPage({ viewport: { width: 390, height: 850 } });
+  try {
+    await page.goto(origin);
+    await checkEffects(page);
+  } finally {
+    await closeWorkspace(page);
   }
 });

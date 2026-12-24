@@ -15,6 +15,8 @@ export type Analysis = {
 
 export const maxWavBytes = 128 * 1024 * 1024;
 
+export class UnsupportedWav extends Error {}
+
 export async function uploadWav(file: File, signal: AbortSignal): Promise<Analysis> {
   const result = await fetch("/api/analyses", {
     method: "POST",
@@ -23,7 +25,8 @@ export async function uploadWav(file: File, signal: AbortSignal): Promise<Analys
     signal,
   });
   if (!result.ok) {
-    const payload: { error?: { message?: string } } = await result.json().catch(() => ({}));
+    const payload: { error?: { message?: string; code?: string } } = await result.json().catch(() => ({}));
+    if (payload.error?.code === "unsupported_wav") throw new UnsupportedWav(payload.error.message);
     throw new Error(payload.error?.message ?? "Sonuum could not analyze this recording.");
   }
   return result.json() as Promise<Analysis>;
@@ -43,10 +46,8 @@ export function formatTime(seconds: number): string {
   return `${minutes}:${String(wholeSeconds % 60).padStart(2, "0")}`;
 }
 
-export function createDemo(): File {
-  const sampleRate = 48_000;
-  const frames = sampleRate * 16;
-  const channels = 2;
+/** Allocate a canonical RIFF header and interleaved 16-bit PCM payload. */
+function pcmWav(frames: number, channels: number, sampleRate: number) {
   const pcmBytes = frames * channels * 2;
   const wav = new ArrayBuffer(44 + pcmBytes);
   const view = new DataView(wav);
@@ -68,6 +69,37 @@ export function createDemo(): File {
   tag(36, "data");
   view.setUint32(40, pcmBytes, true);
 
+  return view;
+}
+
+/** Interleave one or two decoded channels without blocking the UI for long clips. */
+export async function encodePcm(decoded: AudioBuffer, gain = 1, signal?: AbortSignal) {
+  const { length, numberOfChannels: channels, sampleRate: rate } = decoded;
+  const view = pcmWav(length, channels, rate);
+  const samples = Array.from({ length: channels }, (_, index) => decoded.getChannelData(index));
+  let offset = 44;
+  let lastYield = performance.now();
+  for (let frame = 0; frame < length; frame++) {
+    for (let channel = 0; channel < channels; channel++) {
+      const value = Math.round(samples[channel][frame] * gain * 32768);
+      view.setInt16(offset, Math.max(-32768, Math.min(32767, value)), true);
+      offset += 2;
+    }
+    // Give the browser a chance to paint while encoding long recordings.
+    if (frame % 65536 === 0 && performance.now() - lastYield > 12) {
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+      signal?.throwIfAborted();
+      lastYield = performance.now();
+    }
+  }
+  return new Blob([view.buffer], { type: "audio/wav" });
+}
+
+export function createDemo(): File {
+  const sampleRate = 48_000;
+  const frames = sampleRate * 16;
+  const view = pcmWav(frames, 2, sampleRate);
+
   // Shaped tone phrases and quiet edges exercise the real analyzer without
   // requiring a recording, network connection, or precomputed measurements.
   const spans = [[0.8, 3.5], [4.0, 6.8], [7.2, 9.1], [9.5, 12.4], [12.8, 15.25]];
@@ -88,7 +120,7 @@ export function createDemo(): File {
       view.setInt16(46 + frame * 4, Math.round(sample * 0.77), true);
     }
   }
-  return new File([wav], "Sonuum demo.wav", { type: "audio/wav" });
+  return new File([view.buffer], "Sonuum demo.wav", { type: "audio/wav" });
 }
 
 function oscillate(phase: number): number {
