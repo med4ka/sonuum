@@ -44,6 +44,7 @@ export default function Editor({ recording, locked, close }: Props) {
   const [renderError, setRenderError] = useState("");
   const [status, setStatus] = useState("");
   const audio = useRef<HTMLAudioElement>(null);
+  const errorMessage = useRef<HTMLParagraphElement>(null);
   const recordingTitle = useRef<HTMLHeadingElement>(null);
   const trimStartInput = useRef<HTMLInputElement>(null);
   const request = useRef<AbortController | null>(null);
@@ -75,6 +76,11 @@ export default function Editor({ recording, locked, close }: Props) {
     : analysis.duration_seconds);
   const playingUrl = chosen?.url ?? url;
   const lockedControls = locked || pending !== null;
+
+  useLayoutEffect(() => {
+    // On a narrow screen the actions can wrap below the visible error region.
+    if (renderError) errorMessage.current?.scrollIntoView({ block: "nearest" });
+  }, [renderError]);
 
   useLayoutEffect(() => {
     recordingTitle.current?.focus({ preventScroll: true });
@@ -447,7 +453,7 @@ export default function Editor({ recording, locked, close }: Props) {
               <div><dt>Target peak</dt><dd>{settings.target_peak_dbfs} dBFS</dd></div>
             </dl>
           )}
-          {renderError && <p className="settings-error" role="alert">{renderError}</p>}
+          {renderError && <p ref={errorMessage} className="settings-error" role="alert">{renderError}</p>}
           <div className="settings-actions">
             {suggested && <button type="button" className="text-button" disabled={lockedControls || usesSuggestion} onClick={() => selectRange(suggested)}>Use suggested trim</button>}
             {canResetTrim && <button type="button" className="text-button" disabled={lockedControls} onClick={() => {
