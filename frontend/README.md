@@ -1,6 +1,6 @@
 # Sonuum browser workspace
 
-The Next.js workspace inspects one local WAV. It displays Rust measurements, a seekable waveform, and the source audio. The demo generates a WAV on the device and runs it through the same API used for imported recordings.
+In **Studio**, inspect a waveform, compare edits and export a WAV. In **Create**, record or load samples, sequence patterns and mix an arrangement. **Projects** reopens editable work, while **History** lists measurements. The built-in demo generates a WAV on the device and uses the same local API as an imported recording.
 
 Use Node.js 24 and stable Rust. Run the following from the repository root in PowerShell:
 
@@ -88,7 +88,7 @@ Choose **Convert to WAV** or drop an audio file into Studio. Conversion runs loc
 
 ## Equalizer
 
-Open **Equalizer** below playback. Start with **Bass Boost** for low-end punch, **Vocal** for speech, **Warm** for more body or **Bright** for detail. Drag any of the five sliders from ?9 to +9 dB. **Bypass** disables the curve without discarding it. **Flat** resets the sliders.
+Open **Equalizer** below playback. Start with **Bass Boost** for low-end punch, **Vocal** for speech, **Warm** for more body or **Bright** for detail. Drag any of the five sliders from -9 to +9 dB. **Bypass** disables the curve without discarding it. **Flat** resets the sliders.
 
 **Live EQ** applies the curve to the original timeline during playback. Use **Prepare preview** to hear the trimmed, peak-adjusted result. Changing EQ invalidates the prepared preview. The browser applies the active filters to the local Rust render for both Preview and Export WAV, keeping the achieved sample peak and channel balance. Playback volume and mute are independent. The waveform and transcription still describe the original audio. EQ choices last for the current recording and are separate from saved trim and peak presets.
 
