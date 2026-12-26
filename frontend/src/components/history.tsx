@@ -53,7 +53,7 @@ export default function History() {
   return (
     <section className="panel history-panel">
       <h1 ref={heading} tabIndex={-1}>Analysis history</h1>
-      <p className="settings-help">Sonuum saves timestamps and measurements on this device. Open the original WAV again to listen or edit.</p>
+      <p className="settings-help">History stores measurements and dates. Open Projects to resume an edit. Clearing history keeps your projects.</p>
       {clearNotice && <p className="error-notice" role="alert">{clearNotice}</p>}
       {clearing ? <p role="status">Clearing analysis history...</p>
         : !current ? <p role="status">Loading analysis history...</p>

@@ -1,5 +1,5 @@
 export type FrameRange = { start: number; end: number };
-export type PeakPair = [min: number, max: number];
+type PeakPair = [min: number, max: number];
 
 export type Analysis = {
   id: string;
@@ -73,10 +73,11 @@ function pcmWav(frames: number, channels: number, sampleRate: number) {
 }
 
 /** Interleave one or two decoded channels without blocking the UI for long clips. */
-export async function encodePcm(decoded: AudioBuffer, gain = 1, signal?: AbortSignal) {
-  const { length, numberOfChannels: channels, sampleRate: rate } = decoded;
+export async function encodePcm(decoded: AudioBuffer, gain = 1, signal?: AbortSignal, leadingFrames = 0) {
+  const { numberOfChannels: channels, sampleRate: rate } = decoded;
+  const length = decoded.length - leadingFrames;
   const view = pcmWav(length, channels, rate);
-  const samples = Array.from({ length: channels }, (_, index) => decoded.getChannelData(index));
+  const samples = Array.from({ length: channels }, (_, index) => decoded.getChannelData(index).subarray(leadingFrames));
   let offset = 44;
   let lastYield = performance.now();
   for (let frame = 0; frame < length; frame++) {

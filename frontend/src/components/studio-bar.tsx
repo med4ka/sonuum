@@ -3,13 +3,16 @@
 import { motion } from "framer-motion";
 import { useEffect, useState } from "react";
 
+const views = ["Studio", "Create", "Projects", "History"] as const;
+export type View = typeof views[number];
+
 type Props = {
-  history: boolean;
+  view: View;
   busy: boolean;
-  navigate: (history: boolean) => void;
+  navigate: (view: View) => void;
 };
 
-export default function StudioBar({ history, busy, navigate }: Props) {
+export default function StudioBar({ view, busy, navigate }: Props) {
   const [dark, setDark] = useState(false);
 
   useEffect(() => {
@@ -44,18 +47,15 @@ export default function StudioBar({ history, busy, navigate }: Props) {
   return (
     <header className="app-header">
       <div className="brand">
-        <span className="brand-mark" aria-hidden="true">
-          <i /><i /><i /><i /><i /><i /><i />
-        </span>
+        <span className="brand-mark" aria-hidden="true" />
         Sonuum
       </div>
       <nav aria-label="Workspace">
-        {["Studio", "History"].map((name) => {
-          const next = name === "History";
-          const active = history === next;
+        {views.map((name) => {
+          const active = view === name;
           return (
             <button key={name} type="button" disabled={busy} aria-current={active ? "page" : undefined}
-              onClick={() => navigate(next)}>
+              onClick={() => navigate(name)}>
               {active && <motion.span className="selection" layoutId="view"
                 transition={{ type: "spring", stiffness: 440, damping: 38 }} />}
               {name}

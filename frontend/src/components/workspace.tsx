@@ -3,16 +3,68 @@
 import { useEffect, useRef, useState } from "react";
 import { createDemo, maxWavBytes, releaseAnalysis, UnsupportedWav, uploadWav, type Analysis } from "../lib/audio";
 import { convertAudio, type Converted } from "../lib/convert";
-import StudioBar from "./studio-bar";
+import Projects from "./projects";
+import Sampler from "./sampler";
+import { isKit, unpackKit, type Kit } from "../lib/kit";
+import { projectId, readLocal, readLocalKit, saveLocalKit } from "../lib/project-store";
+import { unpackProject, projectMatches, type ProjectSource, type Recording } from "../lib/project";
+import StudioBar, { type View } from "./studio-bar";
 import { MotionConfig } from "framer-motion";
 import Editor from "./editor";
 import History from "./history";
 
-type Recording = { analysis: Analysis; name: string; url: string };
-
 export default function Workspace() {
-  const [history, setHistory] = useState(false);
-  const studio = useRef<HTMLDivElement>(null);
+  const [view, setView] = useState<View>("Studio");
+  const [selection, setSelection] = useState<{ start: number; end: number } | null>(null);
+  const [kit, setKit] = useState<Kit | null>(null);
+  const [kitStatus, setKitStatus] = useState("");
+  const pendingSave = useRef<number | undefined>(undefined);
+  const revision = useRef(0);
+
+  function persistKit(next: Kit) {
+    window.clearTimeout(pendingSave.current);
+    pendingSave.current = undefined;
+    const version = ++revision.current;
+    void saveLocalKit(next).then(() => {
+      if (version === revision.current) setKitStatus("Saved locally");
+    }).catch(() => {
+      if (version === revision.current) setKitStatus("Local save failed. Download a copy with Save kit.");
+    });
+  }
+
+  function updateKit(next: Kit | null) {
+    if (!next && !canReplaceKit()) return;
+    window.clearTimeout(pendingSave.current);
+    pendingSave.current = undefined;
+    ++revision.current;
+    setKit(next);
+    setKitStatus(next ? "Saving..." : "");
+    if (next) pendingSave.current = window.setTimeout(() => persistKit(next), 300);
+  }
+
+  function canReplaceKit() {
+    return !kit || kitStatus === "Saved locally" ||
+      window.confirm("Your kit has unsaved changes. Continue without a local copy?");
+  }
+
+  useEffect(() => {
+    if (!kit || kitStatus === "Saved locally") return;
+    function flush() {
+      if (document.hidden && kit && pendingSave.current !== undefined) persistKit(kit);
+    }
+    function warn(event: BeforeUnloadEvent) {
+      event.preventDefault();
+      event.returnValue = true;
+    }
+    document.addEventListener("visibilitychange", flush);
+    window.addEventListener("beforeunload", warn);
+    return () => {
+      document.removeEventListener("visibilitychange", flush);
+      window.removeEventListener("beforeunload", warn);
+    };
+  }, [kit, kitStatus]);
+
+  const projectInput = useRef<HTMLInputElement>(null);
   const [recording, setRecording] = useState<Recording | null>(null);
   const [pending, setPending] = useState<"open" | "convert" | "close" | null>(null);
   const [notice, setNotice] = useState("");
@@ -54,7 +106,7 @@ export default function Workspace() {
     if (converted) downloadButton.current?.focus();
   }, [converted]);
 
-  function downloadWav(file: File) {
+  function downloadFile(file: File) {
     const url = URL.createObjectURL(file);
     const link = document.createElement("a");
     link.download = file.name;
@@ -63,13 +115,8 @@ export default function Workspace() {
     window.setTimeout(() => URL.revokeObjectURL(url), 10000);
   }
 
-  async function openAudio(file: File, forceConversion = false) {
+  async function openAudio(source: File | string, forceConversion = false, portable = false) {
     if (inFlight.current) return;
-    if (file.size === 0 || file.size > maxWavBytes) {
-      setNotice("Choose a nonempty audio file up to 128 MiB.");
-      return;
-    }
-
     const controller = new AbortController();
     request.current = controller;
     inFlight.current = true;
@@ -77,8 +124,39 @@ export default function Workspace() {
     setPending(forceConversion ? "convert" : "open");
 
     try {
+      const localKit = typeof source === "string" && source.endsWith(".kit");
+      const portableKit = typeof source !== "string" && !forceConversion &&
+        (portable || /\.sonuum$/i.test(source.name)) && await isKit(source);
+      if (localKit || portableKit) {
+        if (!canReplaceKit()) return;
+        try {
+          const next = typeof source === "string" ? await readLocalKit(source) :
+            await unpackKit(source, projectId() + ".kit");
+          updateKit(next);
+          setView("Create");
+          window.scrollTo(0, 0);
+          return;
+        } catch {
+          throw new Error("Could not read this sampler kit. Try another copy.");
+        }
+      }
+      let opened: ProjectSource | undefined;
+      if (typeof source === "string") {
+        try {
+          opened = await readLocal(source);
+        } catch {
+          throw new Error("Could not read this local project. Try opening a downloaded copy.");
+        }
+      } else if (portable || (!forceConversion && /\.sonuum$/i.test(source.name))) {
+        opened = await unpackProject(source);
+      }
+      const file = opened?.file ?? source;
+      if (typeof file === "string" || !file.size || file.size > maxWavBytes) {
+        throw new Error("Choose a nonempty audio file up to 128 MiB.");
+      }
       const header = await file.slice(0, 12).text();
       const wav = header.startsWith("RIFF") && header.endsWith("WAVE");
+      if (opened && !wav) throw new Error("The project has no readable WAV.");
       if (forceConversion || !wav) {
         setPending("convert");
         setConverted(await convertAudio(file));
@@ -89,13 +167,22 @@ export default function Workspace() {
       try {
         analysis = await uploadWav(file, controller.signal);
       } catch (error) {
-        if (!(error instanceof UnsupportedWav) || converted?.file === file) throw error;
+        if (opened || !(error instanceof UnsupportedWav) || converted?.file === file) throw error;
         setPending("convert");
         setConverted(await convertAudio(file));
         return;
       }
+      if (opened && !projectMatches(opened.project, analysis)) {
+        await releaseAnalysis(analysis.id).catch(() => {});
+        throw new Error("The project settings do not match its recording.");
+      }
       setConverted(null);
-      const current = { analysis, name: file.name, url: URL.createObjectURL(file) };
+      const current: Recording = {
+        id: opened?.id ?? projectId(), analysis, file, name: opened?.project.title ?? file.name,
+        url: URL.createObjectURL(file), project: opened?.project, local: !!opened?.id,
+      };
+      setView("Studio");
+      window.scrollTo(0, 0);
       const previous = active.current;
       active.current = current;
       setRecording(current);
@@ -138,13 +225,20 @@ export default function Workspace() {
 
   return (
     <MotionConfig reducedMotion="user">
-      <StudioBar history={history} busy={pending !== null} navigate={(next) => {
-        if (next) studio.current?.querySelector("audio")?.pause();
-        setHistory(next);
+      <StudioBar view={view} busy={pending !== null} navigate={(next) => {
+        if (kit && pendingSave.current !== undefined) persistKit(kit);
+        setNotice("");
+        setView(next);
         window.scrollTo(0, 0);
       }} />
       <main className="workspace">
-        <div ref={studio} hidden={history}>
+        <input type="file" ref={projectInput} aria-label="Sonuum project file" accept=".sonuum" hidden
+          onChange={(event) => {
+            const file = event.currentTarget.files?.[0];
+            event.currentTarget.value = "";
+            if (file) void openAudio(file, false, true);
+          }} />
+        <div hidden={view !== "Studio"}>
           <input
             ref={input}
             type="file"
@@ -194,7 +288,7 @@ export default function Workspace() {
                 <p>16-bit PCM WAV &middot; 48 kHz &middot; {converted.channels === 1 ? "Mono" : "Stereo"} &middot; {converted.duration.toFixed(2)} s</p>
               </div>
               <div className="open-actions">
-                <button type="button" ref={downloadButton} className="primary-button" onClick={() => downloadWav(converted.file)}>Download WAV</button>
+                <button type="button" ref={downloadButton} className="primary-button" onClick={() => downloadFile(converted.file)}>Download WAV</button>
                 <button type="button" className="secondary-button" disabled={pending !== null} onClick={() => void openAudio(converted.file)}>Open in Studio</button>
                 <button type="button" className="text-button" disabled={pending !== null} onClick={() => {
                   setConverted(null);
@@ -242,7 +336,7 @@ export default function Workspace() {
                   })}
                 </svg>
                 <h1 id="dropzone-title">Drop audio here</h1>
-                <p>Open a WAV or convert other audio.</p>
+                <p>Open a WAV, drop a .sonuum project or convert other audio.</p>
                 <div className="open-actions">
                   <button ref={openButton} className="primary-button" type="button" disabled={pending !== null} onClick={() => input.current?.click()}>
                     Open WAV
@@ -262,11 +356,16 @@ export default function Workspace() {
             </section>
           )}
           {recording && (
-            <Editor key={recording.analysis.id} recording={recording} locked={pending !== null} close={() => void closeRecording()} />
+            <Editor visible={view === "Studio"} onRange={setSelection} key={recording.url} recording={recording} locked={pending !== null} close={() => void closeRecording()} />
           )}
         </div>
-        {history && <History />}
-        <footer className="privacy-note">Your audio stays on this device.</footer>
+        {view === "Create" && <Sampler key={kit ? "loaded" : "empty"} kit={kit} status={kitStatus} change={updateKit}
+          download={downloadFile} studio={recording && selection ? { file: recording.file, ...selection } : null} />}
+        {view === "History" && <History />}
+        {view === "Projects" && <Projects currentKit={kit?.id} toKit={() => { setNotice(""); setView("Create"); window.scrollTo(0, 0); }} current={recording?.id} busy={pending !== null} notice={notice}
+          openFile={() => projectInput.current?.click()} openRecent={(id) => void openAudio(id)}
+          back={() => { setNotice(""); setView("Studio"); window.scrollTo(0, 0); }} />}
+        <footer className="privacy-note">Your audio stays on this device. Edits save a local copy in Projects.</footer>
       </main>
     </MotionConfig>
   );

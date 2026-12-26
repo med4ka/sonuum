@@ -8,7 +8,7 @@ const tooLong = "Choose a recording of 10 minutes or less.";
 export type Converted = { file: File; duration: number; channels: number };
 
 /** Probe the bytes without trusting a filename or a browser-supplied MIME type. */
-async function checkSource(file: File) {
+export async function checkSource(file: File, limit = maxSeconds) {
   const media = document.createElement("video");
   const url = URL.createObjectURL(file.slice());
   let timeout: number | undefined;
@@ -22,7 +22,7 @@ async function checkSource(file: File) {
     });
     if (media.videoWidth || media.videoHeight) throw new Error("Choose an audio-only file. Video is not supported.");
     if (!Number.isFinite(media.duration) || media.duration <= 0) throw new Error("Could not determine the audio length.");
-    if (media.duration > maxSeconds) throw new Error(tooLong);
+    if (media.duration > limit) throw new Error(limit === maxSeconds ? tooLong : "Choose a sample up to " + limit + " seconds.");
   } finally {
     window.clearTimeout(timeout);
     media.onloadedmetadata = null;

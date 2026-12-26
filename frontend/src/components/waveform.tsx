@@ -1,25 +1,61 @@
 "use client";
 
 import TrimHandle from "./trim-handle";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { formatTime, type Analysis, type FrameRange } from "../lib/audio";
 
 type Props = {
   analysis: Analysis;
   position: number;
+  audio: RefObject<HTMLAudioElement | null>;
+  playing: boolean;
+  offset: number;
   range: FrameRange | null;
   select: (range: FrameRange) => void;
   disabled: boolean;
   seek: (seconds: number) => void;
 };
 
-export default function Waveform({ analysis, position, range, seek, select, disabled }: Props) {
+export default function Waveform({ analysis, position, audio, playing, offset, range, seek, select, disabled }: Props) {
+  const plot = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const [zoom, setZoom] = useState(1);
   const [hover, setHover] = useState<number | null>(null);
   const previousZoom = useRef(1);
   const fraction = position / analysis.duration_seconds;
+
+  // The audio clock drives the mask and playhead between timeupdate events.
+  // Keep frame updates outside React and reuse the existing waveform bitmap.
+  useEffect(() => {
+    const surface = plot.current;
+    const player = audio.current;
+    if (!surface || !player || !playing) return;
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
+    let frame = 0;
+    let visible = false;
+    function paint() {
+      if (!player || !surface || !visible || reduced.matches || player.paused) return;
+      const progress = (offset + player.currentTime) / analysis.duration_seconds;
+      surface.style.setProperty("--played", Math.min(100, progress * 100) + "%");
+      frame = requestAnimationFrame(paint);
+    }
+    function refresh() {
+      cancelAnimationFrame(frame);
+      paint();
+    }
+    const observer = new IntersectionObserver(([entry]) => {
+      visible = entry.isIntersecting;
+      refresh();
+    });
+    observer.observe(surface);
+    reduced.addEventListener("change", refresh);
+    return () => {
+      cancelAnimationFrame(frame);
+      reduced.removeEventListener("change", refresh);
+      observer.disconnect();
+    };
+  }, [analysis.duration_seconds, audio, offset, playing]);
 
   useLayoutEffect(() => {
     const view = viewport.current;
@@ -121,7 +157,10 @@ export default function Waveform({ analysis, position, range, seek, select, disa
         </div>
         <div ref={viewport} className="timeline-content" onScroll={() => setHover(null)}>
           <div style={{ width: `${100 * zoom}%` }}>
-            <div className="plot">
+            <div className="plot" ref={plot} style={{
+              "--played": fraction * 100 + "%",
+              "--clip-start": offset / duration * 100 + "%",
+            } as React.CSSProperties}>
               <canvas ref={canvas} aria-hidden="true"
                 onClick={(event) => seek(pointerFraction(event.currentTarget, event.clientX) * duration)}
                 onPointerMove={(event) => {
@@ -138,7 +177,7 @@ export default function Waveform({ analysis, position, range, seek, select, disa
                   ))}
                 </>
               )}
-              <span className="playhead" style={{ left: `${fraction * 100}%` }} aria-hidden="true" />
+              <span className="playhead" aria-hidden="true" />
               {hover !== null && <span className="time-tip" aria-hidden="true"
                 style={{ left: `clamp(0px, ${hover * 100}% - 38px, 100% - 76px)` }}>
                 {(hover * duration).toFixed(3)} s

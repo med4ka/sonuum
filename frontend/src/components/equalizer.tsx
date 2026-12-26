@@ -41,6 +41,7 @@ export default function Equalizer({ curve, bypass, disabled, change }: Props) {
             <label key={name}>
               <span>{name} <small>{frequency >= 1000 ? frequency / 1000 + " kHz" : frequency + " Hz"}</small></span>
               <input type="range" min="-9" max="9" step="1" value={value} aria-label={name}
+                style={{ "--progress": ((value + 9) / 18 * 100) + "%" } as React.CSSProperties}
                 aria-valuetext={level} disabled={disabled} onChange={(event) => {
                   const next = [...curve];
                   next[index] = event.currentTarget.valueAsNumber;
@@ -75,6 +76,7 @@ export function RoomControls({ space, stereo, disabled, change }: RoomProps) {
         <label>
           <span>Reverb</span>
           <input type="range" min="0" max="40" step="1" aria-label="Reverb" aria-valuetext={space.reverb + "%"}
+            style={{ "--progress": (space.reverb / 40 * 100) + "%" } as React.CSSProperties}
             value={space.reverb} disabled={disabled}
             onChange={(event) => change({ ...space, reverb: event.currentTarget.valueAsNumber })} />
           <span className="eq-level">{space.reverb}%</span>
@@ -82,6 +84,7 @@ export function RoomControls({ space, stereo, disabled, change }: RoomProps) {
         <label>
           <span>Stereo width</span>
           <input type="range" min="0" max="150" step="5" aria-label="Stereo width"
+            style={{ "--progress": (space.width / 150 * 100) + "%" } as React.CSSProperties}
             aria-valuetext={space.width + "%"} value={space.width} disabled={disabled || !stereo}
             onChange={(event) => change({ ...space, width: event.currentTarget.valueAsNumber })} />
           <span className="eq-level">{stereo ? space.width + "%" : "Mono"}</span>

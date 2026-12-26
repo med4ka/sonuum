@@ -2,37 +2,47 @@
 
 import { motion } from "framer-motion";
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
-import { formatTime, type Analysis } from "../lib/audio";
+import { formatTime } from "../lib/audio";
 import { renderWav, type Preset, type RenderSettings } from "../lib/adjustments";
 import { curves, dry, hasSpace, monitor, renderEffects, type Curve } from "../lib/equalizer";
+import ProjectTools from "./project-tools";
+import { initialEdit, type Draft, type Edit, type Recording } from "../lib/project";
+import MiniPlayer from "./mini-player";
+import PlaybackSpeed from "./playback-speed";
 import Spectrum from "./spectrum";
 import Equalizer, { RoomControls } from "./equalizer";
 import Presets from "./presets";
 import Transcript from "./transcript";
 import Waveform from "./waveform";
 
-type Recording = { analysis: Analysis; name: string; url: string };
-type Props = { recording: Recording; locked: boolean; close: () => void };
+type Props = { recording: Recording; visible: boolean; locked: boolean; onRange: (value: { start: number; end: number } | null) => void; close: () => void };
 
 type Preview = { url: string; peak: number | null; limited: boolean; settings: RenderSettings };
-type Draft = { start: string; end: string; target: string };
 
-export default function Editor({ recording, locked, close }: Props) {
-  const { analysis, name, url } = recording;
+export default function Editor({ recording, visible, locked, onRange, close }: Props) {
+  const { analysis, url } = recording;
   const full = { start: 0, end: analysis.frame_count };
   const rate = analysis.sample_rate;
-  const [draft, setDraft] = useState<Draft>({ start: "0", end: String(analysis.duration_seconds), target: "-1" });
+  const [title, setTitle] = useState(recording.project?.title ?? "");
+  const name = title || recording.name;
+  const [edit, setEdit] = useState(() => recording.project?.edit ?? initialEdit(analysis));
+  const { draft, curve, bypass, space, speed } = edit;
+  const [past, setPast] = useState<Edit[]>([]);
+  const [future, setFuture] = useState<Edit[]>([]);
+  const gesture = useRef<symbol | null>(null);
+  const typing = useRef<symbol | null>(null);
+  const lastGroup = useRef<symbol | null>(null);
+  const saveButton = useRef<HTMLButtonElement>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [mode, setMode] = useState<"original" | "preview">("original");
   const [position, setPosition] = useState(0);
   const latestPosition = useRef(0);
   const [volume, setVolume] = useState(100);
   const [muted, setMuted] = useState(false);
-  const [speed, setSpeed] = useState(1);
+  const [focused, setFocused] = useState(false);
+  const focusButton = useRef<HTMLButtonElement>(null);
+  const transport = useRef<HTMLDivElement>(null);
   const [spectrum, setSpectrum] = useState(false);
-  const [space, setSpace] = useState(dry);
-  const [curve, setCurve] = useState<Curve>(curves.Flat);
-  const [bypass, setBypass] = useState(false);
   const activeCurve = bypass ? curves.Flat : curve;
   const hasEq = activeCurve.some(Boolean);
   const context = useRef<AudioContext | null>(null);
@@ -61,6 +71,9 @@ export default function Editor({ recording, locked, close }: Props) {
   const settings = validRange && validTarget
     ? { start_frame: startFrame, end_frame: endFrame, target_peak_dbfs: peak }
     : null;
+  useEffect(() => {
+    onRange(validRange ? { start: startFrame / rate, end: endFrame / rate } : null);
+  }, [onRange, validRange, startFrame, endFrame, rate]);
   const outputDuration = validRange ? (endFrame - startFrame) / rate : null;
   const removedDuration = validRange ? (full.end - (endFrame - startFrame)) / rate : null;
   const canResetTrim = !validRange || startFrame !== full.start || endFrame !== full.end;
@@ -70,7 +83,9 @@ export default function Editor({ recording, locked, close }: Props) {
   const offset = chosen ? chosen.settings.start_frame / rate : 0;
   const end = chosen ? chosen.settings.end_frame / rate : analysis.duration_seconds;
   // The waveform uses source time, while the transport describes the audible clip.
-  const elapsed = formatTime(clamp(position, offset, end) - offset);
+  const clipTime = clamp(position, offset, end) - offset;
+  const liveLabel = hasSpace(space) ? "Live mix" : hasEq ? "Live EQ" : "Original";
+  const elapsed = formatTime(clipTime);
   const duration = formatTime(chosen
     ? (chosen.settings.end_frame - chosen.settings.start_frame) / rate
     : analysis.duration_seconds);
@@ -126,9 +141,36 @@ export default function Editor({ recording, locked, close }: Props) {
     setStatus("");
   }
 
+  function applyEdit(next: Edit, action: "change" | "undo" | "redo" = "change") {
+    if (next.draft !== draft || next.curve !== curve || next.bypass !== bypass || next.space !== space) {
+      if (next.draft === draft) {
+        if (((!next.bypass && next.curve.some(Boolean)) || hasSpace(next.space)) && !prepareMonitor()) return;
+        resumeOnLoad.current = mode === "preview" && playing;
+      }
+      invalidatePreview();
+    }
+    const editGroup = gesture.current ?? typing.current;
+    if (action === "undo") {
+      setPast(past.slice(0, -1));
+      setFuture([...future, edit]);
+    } else if (action === "redo") {
+      setFuture(future.slice(0, -1));
+      setPast([...past, edit]);
+    } else {
+      // A drag or a run of typing in one numeric field is a single undo step.
+      if (!editGroup || editGroup !== lastGroup.current) setPast([...past.slice(-49), edit]);
+      setFuture([]);
+    }
+    lastGroup.current = action === "change" ? editGroup : null;
+    setEdit(next);
+  }
+
+  const undo = past.length ? () => applyEdit(past[past.length - 1], "undo") : undefined;
+  const redo = future.length ? () => applyEdit(future[future.length - 1], "redo") : undefined;
+
   function updateDraft(next: Draft) {
-    invalidatePreview();
-    setDraft(next);
+    if (next.start === draft.start && next.end === draft.end && next.target === draft.target) return;
+    applyEdit({ ...edit, draft: next });
   }
 
   function prepareMonitor() {
@@ -148,12 +190,7 @@ export default function Editor({ recording, locked, close }: Props) {
 
   function changeMix(next: Curve, disabled: boolean, mix = space) {
     if (mix === space && disabled === bypass && next.every((value, index) => value === curve[index])) return;
-    if (((!disabled && next.some(Boolean)) || hasSpace(mix)) && !prepareMonitor()) return;
-    resumeOnLoad.current = mode === "preview" && playing;
-    invalidatePreview();
-    setCurve(next);
-    setBypass(disabled);
-    setSpace(mix);
+    applyEdit({ ...edit, curve: next, bypass: disabled, space: mix });
   }
 
   useLayoutEffect(() => () => {
@@ -198,9 +235,18 @@ export default function Editor({ recording, locked, close }: Props) {
     movePlayhead(source);
   }
 
+  useLayoutEffect(() => {
+    // A pending switch back to the source must not resume sound in another workspace.
+    if (!visible) {
+      resumeOnLoad.current = false;
+      audio.current?.pause();
+    }
+  }, [visible]);
+
   async function togglePlayback() {
+    resumeOnLoad.current = false;
     const player = audio.current;
-    if (!player) return;
+    if (!visible || !player) return;
     if (!player.paused) {
       player.pause();
       return;
@@ -208,7 +254,8 @@ export default function Editor({ recording, locked, close }: Props) {
     try {
       if ((spectrum || hasEq || hasSpace(space) || live.current) && !prepareMonitor()) return;
       await player.play();
-    } catch {
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "AbortError") return;
       if (audio.current === player) setPlaybackError("Sonuum could not play this recording.");
     }
   }
@@ -228,12 +275,36 @@ export default function Editor({ recording, locked, close }: Props) {
     player.playbackRate = speed;
   }, [playingUrl, speed]);
 
+  function changeFocus(next: boolean) {
+    setFocused(next);
+    focusButton.current?.focus({ preventScroll: true });
+    window.scrollTo(0, 0);
+  }
+
   const shortcut = useEffectEvent((event: KeyboardEvent) => {
-    if (locked || audio.current?.closest("[hidden]") || event.defaultPrevented || event.isComposing
-      || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+    if (locked || !visible || event.defaultPrevented || event.isComposing
+      || event.altKey || document.querySelector("dialog[open]")) return;
     const target = event.target;
+    if (event.ctrlKey || event.metaKey) {
+      if (!(target instanceof HTMLElement) || target.isContentEditable
+        || target.closest('textarea, input:not([type="range"]):not([type="number"])')) return;
+      const key = event.key.toLowerCase();
+      if (!["s", "z", "y"].includes(key)) return;
+      event.preventDefault();
+      if (lockedControls || event.repeat) return;
+      if (key === "s") saveButton.current?.click();
+      else if (key === "y" || event.shiftKey) redo?.();
+      else undo?.();
+      return;
+    }
+    if (event.shiftKey) return;
+    if (event.key === "Escape" && focused && !document.querySelector(":popover-open")) {
+      changeFocus(false);
+      event.preventDefault();
+      return;
+    }
     if (!(target instanceof HTMLElement) || target.isContentEditable
-      || target.closest('input, textarea, select, [role="slider"], [role="textbox"]')) return;
+      || target.closest('input, textarea, select, [popover], [role="slider"], [role="textbox"]')) return;
     switch (event.key.toLowerCase()) {
       case " ":
         if (target.closest("button, summary, a")) return;
@@ -308,19 +379,54 @@ export default function Editor({ recording, locked, close }: Props) {
 
   return (
     <>
-      <div className="recording-grid">
+      <div className="recording-grid" data-focus={focused}
+        onPointerDownCapture={(event) => {
+          const target = event.target;
+          gesture.current = target instanceof Element && target.closest('input[type="range"], [role="slider"]')
+            ? Symbol() : null;
+        }}
+        onPointerUpCapture={() => { gesture.current = null; }}
+        onPointerCancelCapture={() => { gesture.current = null; }}
+        onFocusCapture={(event) => {
+          if (event.target.matches('input[type="number"]')) typing.current = Symbol();
+        }}
+        onBlurCapture={(event) => {
+          if (event.target.matches('input[type="number"]')) typing.current = null;
+        }}>
         <section className="panel editor" aria-labelledby="recording-title">
           <div className="recording-header">
             <div>
               <h2 id="recording-title" ref={recordingTitle} tabIndex={-1}>{name}</h2>
               <p>PCM WAV &middot; {analysis.channels === 2 ? "Stereo" : "Mono"} &middot; {rate / 1000} kHz</p>
             </div>
-            <button className="text-button close-button" type="button" disabled={locked} onClick={close}>Close recording</button>
+            <div className="recording-actions">
+              <button className="focus-toggle" ref={focusButton} type="button" aria-label={focused ? "Exit focus mode" : "Focus mode"}
+                aria-pressed={focused} title={focused ? "Exit focus mode (Esc)" : "Expand the waveform and hide secondary panels"}
+                onClick={() => changeFocus(!focused)}>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                  strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d={focused
+                    ? "M3 8h5V3m8 0v5h5M3 16h5v5m8 0v-5h5"
+                    : "M8 3H3v5m13-5h5v5M3 16v5h5m8 0h5v-5"} />
+                </svg>
+                {focused ? "Exit focus" : "Focus"}
+              </button>
+              <button className="close-button" type="button" aria-label="Close recording" title="Close recording"
+                disabled={locked} onClick={close}>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                  strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M6 18 18 6" /></svg>
+              </button>
+            </div>
           </div>
 
+          <ProjectTools recording={recording} edit={edit} title={title || "Untitled project"}
+            rename={setTitle} valid={!!settings} busy={lockedControls} saveButton={saveButton} undo={undo} redo={redo} />
           <Waveform
             analysis={analysis}
             position={position}
+            audio={audio}
+            playing={playing}
+            offset={offset}
             range={validRange ? { start: startFrame, end: endFrame } : null}
             seek={seek}
             select={selectRange}
@@ -332,14 +438,12 @@ export default function Editor({ recording, locked, close }: Props) {
             src={playingUrl}
             preload="metadata"
             onLoadedMetadata={(event) => {
+              if (event.currentTarget !== audio.current) return;
               if (seekOnLoad.current !== null) {
                 event.currentTarget.currentTime = seekOnLoad.current;
                 seekOnLoad.current = null;
               }
-              if (resumeOnLoad.current) {
-                resumeOnLoad.current = false;
-                void togglePlayback();
-              }
+              if (resumeOnLoad.current && event.currentTarget.paused) void togglePlayback();
             }}
             onSeeking={() => live.current?.stop()}
             onSeeked={syncMonitor}
@@ -353,13 +457,14 @@ export default function Editor({ recording, locked, close }: Props) {
             }}
             onError={() => setPlaybackError("Playback is unavailable for this recording.")}
           />
-          <div className="transport">
+          <div className="transport" ref={transport}>
             <button type="button" className="play-button" aria-label={playing ? "Pause recording" : "Play recording"} onClick={() => void togglePlayback()}>
               <span key={String(playing)} className={playing ? "pause-glyph" : "play-glyph"} aria-hidden="true" />
             </button>
             <span className="elapsed">{elapsed} / {duration}</span>
             <input type="range" min={offset} max={end} step="any"
               value={clamp(position, offset, end)}
+              style={{ "--progress": (100 * clipTime / (end - offset)) + "%" } as React.CSSProperties}
               aria-label="Playback position"
               aria-valuetext={`${elapsed} of ${duration}`}
               onChange={(event) => seek(event.currentTarget.valueAsNumber)}
@@ -376,6 +481,7 @@ export default function Editor({ recording, locked, close }: Props) {
                 </svg>
               </button>
               <input aria-label="Playback volume" type="range" min="0" max="100"
+                style={{ "--progress": (muted ? 0 : volume) + "%" } as React.CSSProperties}
                 value={muted ? 0 : volume} aria-valuetext={muted ? "Muted" : volume + "%"}
                 onChange={(event) => {
                   const next = event.currentTarget.valueAsNumber;
@@ -389,7 +495,7 @@ export default function Editor({ recording, locked, close }: Props) {
           <div className="comparison">
             <div className="audio-modes" role="group" aria-label="Playback version">
               <button type="button" aria-pressed={mode === "original"} disabled={locked || mode === "original"} onClick={() => switchAudio("original", null)}>
-                {mode === "original" && <motion.span className="selection" layoutId="version" />}{hasSpace(space) ? "Live mix" : hasEq ? "Live EQ" : "Original"}
+                {mode === "original" && <motion.span className="selection" layoutId="version" />}{liveLabel}
               </button>
               <button type="button" aria-pressed={mode === "preview"} disabled={locked || !preview || mode === "preview"} onClick={() => switchAudio("preview", preview)}>
                 {mode === "preview" && <motion.span className="selection" layoutId="version" />}Preview
@@ -404,20 +510,17 @@ export default function Editor({ recording, locked, close }: Props) {
                 </svg>
                 Spectrum
               </button>
-              <select aria-label="Playback speed" title="Playback speed only. Export keeps the original speed."
-                value={speed} onChange={(event) => setSpeed(Number(event.currentTarget.value))}>
-                {[0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((value) =>
-                  <option key={value} value={value}>{value}&times;</option>)}
-              </select>
+              <PlaybackSpeed value={speed} change={(next) => { if (next !== speed) applyEdit({ ...edit, speed: next }); }} />
             </div>
           </div>
-          {speed !== 1 && <p className="settings-help">Playback only. Export keeps the original speed.</p>}
           {spectrum && <Spectrum playing={playing && !muted} rate={rate} read={() => live.current?.analyser} />}
           <Equalizer curve={curve} bypass={bypass} disabled={lockedControls} change={changeMix} />
           <RoomControls space={space} stereo={analysis.channels === 2} disabled={lockedControls}
             change={(next) => changeMix(curve, bypass, next)} />
           <details className="shortcuts">
             <summary>Keyboard shortcuts</summary>
+            <p>Ctrl or Cmd + S saves a project. Use Ctrl or Cmd + Z to undo and Shift + Ctrl or Cmd + Z to redo.</p>
+            <p><kbd>Esc</kbd> Leave focus mode</p>
             <p><kbd>Space</kbd> Play or pause &middot; <kbd>M</kbd> Mute or restore volume</p>
             <p><kbd>&larr;</kbd> <kbd>&rarr;</kbd> Seek 5 seconds. On a trim handle, move 10 ms or hold Shift to move one frame.</p>
             <p>Shortcuts leave typing and native controls alone. Volume only affects playback.</p>
@@ -469,7 +572,7 @@ export default function Editor({ recording, locked, close }: Props) {
           </div>
         </section>
 
-        <aside className="panel findings" aria-labelledby="findings-title">
+        <aside hidden={focused} className="panel findings" aria-labelledby="findings-title">
           <h2 id="findings-title">Findings</h2>
           <dl>
             <div><dt>Sample peak</dt><dd>{analysis.sample_peak_dbfs === null ? "Silence" : `${analysis.sample_peak_dbfs.toFixed(2)} dBFS`}</dd></div>
@@ -482,10 +585,17 @@ export default function Editor({ recording, locked, close }: Props) {
           {preview?.limited && <p className="finding-note">Gain is capped at +12 dB.</p>}
         </aside>
       </div>
-      <div className="workbench-secondary">
+      <div className="workbench-secondary" hidden={focused}>
         <Presets target={validTarget ? peak : null} trimEdges={usesSuggestion} disabled={lockedControls} apply={applyPreset} />
         <Transcript id={analysis.id} />
       </div>
+      <MiniPlayer transport={transport} name={name} version={chosen ? "Preview" : liveLabel}
+        playing={playing} elapsed={elapsed} duration={duration} length={end - offset} time={clipTime}
+        toggle={() => void togglePlayback()} seek={(time) => seek(offset + time)}
+        returnToWaveform={() => {
+          recordingTitle.current?.focus({ preventScroll: true });
+          recordingTitle.current?.scrollIntoView({ block: "start" });
+        }} />
     </>
   );
 }
