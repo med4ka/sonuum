@@ -1022,9 +1022,10 @@ html:has(.mini-player) { scroll-padding-bottom: calc(102px + env(safe-area-inset
   .app-header nav button { padding-inline: .42rem; }
 }
 @media (max-width: 389px) {
-  .app-header { padding-inline: .5rem .22rem; gap: .1rem; }
+  .app-header { width: calc(100% - 12px); padding-inline: .5rem .22rem; gap: .1rem; }
   .brand-mark { width: 22px; height: 22px; }
-  .app-header nav button { padding-inline: .35rem; font-size: .81rem; }
+  .app-header nav { flex: 1; min-width: 0; gap: 0; }
+  .app-header nav button { flex: 1 1 0; min-width: 0; padding-inline: .25rem; font-size: .78rem; }
 }
 .sampler { max-width: 65rem; margin: auto; --pad-color: var(--signal, var(--accent)); }
 .sampler h1:focus { outline: none; }

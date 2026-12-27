@@ -988,7 +988,7 @@ async function checkCapture(page) {
   const sampleEnd = page.getByLabel("Sample end (s)");
   const picker = page.getByLabel("Sample file", { exact: true });
   await page.getByLabel("WAV file", { exact: true }).setInputFiles({
-    name: "source.wav", mimeType: "audio/wav", buffer: monoFixture(16000, 3),
+    name: "source.wav", mimeType: "audio/wav", buffer: monoFixture(48000, 3),
   });
   const trim = page.getByLabel("Trim start (s)", { exact: true });
   await trim.fill("1");
@@ -1282,6 +1282,7 @@ async function checkMixer(page) {
   };
   await button("Projects").click();
   await importKit();
+  await button("Create").click();
   await button("Mixer").click();
   assert.equal(await slider("Master volume").inputValue(), "50");
   assert.equal(await slider("Pad 2 pan").inputValue(), "100");
@@ -1297,6 +1298,7 @@ async function checkMixer(page) {
     delete lane.pan;
   }
   await importKit();
+  await button("Create").click();
   await button("Mixer").click();
   assert.equal(await slider("Master volume").inputValue(), "100");
   assert.equal(await slider("Pad 1 pan").inputValue(), "0");
