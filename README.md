@@ -99,3 +99,7 @@ npm test
 ```
 
 The [browser tests](frontend/tests/workspace.test.mjs) launch the server on a temporary port with an isolated database. To inspect a WAV from the command line, run `cargo run --locked --example analyze -- "recording.wav"` from `backend/`.
+
+## License
+
+Sonuum is available under the [MIT License](LICENSE). Third-party libraries and external tools retain their own licenses.
